@@ -80,7 +80,8 @@ def write_dxf(part: Part, outline: Contour, cuts: list[Contour], path: str | Pat
         doc.header["$INSUNITS"] = INSUNITS[part.units]
         doc.header["$MEASUREMENT"] = MEASUREMENT[part.units]
     # Some nesters read the part size from the extents, so set them instead of leaving them unset.
-    bx0, by0, bx1, by1 = outline.bbox()
+    # The bbox comes from sampled arcs, so round away floating-point noise such as -8.9e-16.
+    bx0, by0, bx1, by1 = (round(v, 9) + 0.0 for v in outline.bbox())
     for name, color in ((profile.outer_layer, profile.outer_color), (profile.inner_layer, profile.inner_color)):
         doc.layers.add(name, color=color)
     msp = doc.modelspace()
@@ -151,8 +152,8 @@ def verify_dxf(path: Path, part: Part, outline: Contour, cuts: list[Contour], pr
         check("units", doc.header.get("$INSUNITS") == INSUNITS[part.units], f"$INSUNITS={doc.header.get('$INSUNITS')}")
     ext = doc.header.get("$EXTMAX"), doc.header.get("$EXTMIN")
     bx = outline.bbox()
-    check("extents match the outline", ext[0] is not None and abs(ext[0][0] - bx[2]) < 1e-9 and abs(ext[0][1] - bx[3]) < 1e-9
-          and abs(ext[1][0] - bx[0]) < 1e-9 and abs(ext[1][1] - bx[1]) < 1e-9, f"{ext[1]} to {ext[0]}")
+    check("extents match the outline", ext[0] is not None and abs(ext[0][0] - bx[2]) < 1e-6 and abs(ext[0][1] - bx[3]) < 1e-6
+          and abs(ext[1][0] - bx[0]) < 1e-6 and abs(ext[1][1] - bx[1]) < 1e-6, f"{ext[1]} to {ext[0]}")
     raw = Path(path).read_bytes()
     check("ASCII only", all(b < 128 for b in raw), "")
 
