@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -15,15 +16,18 @@ def _part(path: str) -> Part:
     return Part.model_validate_json(Path(path).read_text())
 
 
-def _save_images(result, out: str | None) -> list[str]:
-    """Write the PNG parts of a tool result; return the text parts."""
+def _save_images(result, out: str | None, stem: str = "image") -> list[str]:
+    """Write the PNG parts of a tool result to out (a file, or a folder for <stem>.png); return the text parts."""
     from mcp.server.mcpserver import Image
 
     texts, n = [], 0
     for item in result if isinstance(result, list) else [result]:
         if isinstance(item, Image):
             n += 1
-            target = Path(out or "out.png")
+            target = Path(out or f"{stem}.png")
+            if target.is_dir() or (out or "").endswith(("/", "\\")):
+                target.mkdir(parents=True, exist_ok=True)
+                target = target / f"{stem}.png"
             if n > 1:
                 target = target.with_name(f"{target.stem}_{n}{target.suffix}")
             target.write_bytes(item.data)
@@ -35,6 +39,10 @@ def _save_images(result, out: str | None) -> list[str]:
 
 def main(argv=None):
     from . import server as srv
+
+    logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
+    for noisy in ("pdfminer", "ezdxf", "PIL"):  # their progress messages are not for the user
+        logging.getLogger(noisy).setLevel(logging.ERROR)
 
     ap = argparse.ArgumentParser(prog="eisen", description="Eisen: drawing reading checks and nesting DXF export")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -81,12 +89,12 @@ def main(argv=None):
     elif a.cmd == "export":
         print(srv.export_dxf(_part(a.part), a.out, a.profile))
     elif a.cmd == "overlay":
-        print("\n".join(_save_images(srv.overlay_part(_part(a.part)), a.out)))
+        print("\n".join(_save_images(srv.overlay_part(_part(a.part)), a.out, Path(a.part).name.split(".")[0] + "_overlay")))
     elif a.cmd == "open":
-        print("\n".join(_save_images(srv.open_drawing(a.drawing), a.out)))
+        print("\n".join(_save_images(srv.open_drawing(a.drawing), a.out, Path(a.drawing).stem + "_overview")))
     elif a.cmd == "view":
         r = a.region or [None] * 4
-        print("\n".join(_save_images(srv.view_region(a.drawing, a.page, *r, grid=not a.no_grid), a.out)))
+        print("\n".join(_save_images(srv.view_region(a.drawing, a.page, *r, grid=not a.no_grid), a.out, Path(a.drawing).stem + "_view")))
     elif a.cmd == "text":
         print(srv.get_text(a.drawing, a.page, contains=a.contains))
     elif a.cmd == "geometry":
