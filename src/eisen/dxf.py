@@ -145,7 +145,7 @@ def verify_dxf(path: Path, part: Part, outline: Contour, cuts: list[Contour], pr
     auditor = doc.audit()
     check("audit clean", not auditor.has_errors, f"{len(auditor.errors)} error(s), {len(auditor.fixes)} fix(es)")
     want_version = {"R2000": "AC1015", "R12": "AC1009", "R2010": "AC1024"}[profile.dxfversion]
-    check("DXF version", doc.dxfversion == want_version, doc.dxfversion)
+    check("version", doc.dxfversion == want_version, doc.dxfversion)
     if profile.dxfversion == "R12":
         check("units", True, f"R12 has no unit field: set the nester to {part.units}")
     else:
