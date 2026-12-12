@@ -91,8 +91,14 @@ def part_report_md(part: Part, report: Report, dxf: dict | None = None, dxf_name
                          if all(v["ok"] for v in feats_cc.values())
                          else f"- Drawn geometry: worst {worst[0]} at {worst[1]['max_dev_mm']} mm (tolerance {cc['tolerance_mm']} mm)")
         elif feats_cc:
-            low = min(feats_cc.items(), key=lambda kv: kv[1]["ink_coverage"])
-            lines.append(f"- Ink check (image): lowest coverage {low[0]} at {low[1]['ink_coverage']:.0%}")
+            measured = {k: v for k, v in feats_cc.items() if v.get("p95_dev_mm") is not None}
+            if measured and all(v["ok"] for v in feats_cc.values()):
+                worst = max(measured.items(), key=lambda kv: kv[1]["p95_dev_mm"])
+                lines.append(f"- Drawn lines (image, 1 px = {cc['mm_per_px']} mm): every feature within {cc['tolerance_mm']} mm "
+                             f"of the stroke centres; worst {worst[0]}, 95% of it within {worst[1]['p95_dev_mm']} mm")
+            else:
+                bad = ", ".join(k for k, v in feats_cc.items() if not v["ok"])
+                lines.append(f"- Drawn lines (image): {bad} do not match the drawing (tolerance {cc['tolerance_mm']} mm)")
     if dxf is not None:
         for ch in dxf["checks"]:
             lines.append(f"- DXF {ch['check']}: {'pass' if ch['ok'] else 'FAIL'}" + (f" ({ch['detail']})" if ch["detail"] else ""))

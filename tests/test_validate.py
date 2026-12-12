@@ -3,6 +3,7 @@ import copy
 import pytest
 
 from conftest import as_part
+from eisen.sheet import load_sheet
 from eisen.validate import check_part, safe_eval
 
 
@@ -182,25 +183,82 @@ def test_safe_eval():
         safe_eval("__import__('os')")
 
 
-def test_raster_reading_checked_against_ink(drawings, mp_reading):
-    """The same reading on an image of the drawing: placement in pixels, checked against ink."""
+def raster_reading(drawings, mp_reading, shift_px=(0.0, 0.0)):
+    """The mounting plate reading, placed on the 10 px/mm image of its drawing."""
     png, meta = drawings["png"]
     k = meta["px_per_mm"]
-    page_h_px = round(210 * k)
     d = copy.deepcopy(mp_reading)
-    d["source"] = {"file": str(png), "page": 1, "view": {"origin": [45.0 * k, 70.0 * k], "scale": k}}
-    for f in [d["outline"]] + d["cutouts"]:
+    page = load_sheet(d["source"]["file"]).page(1)
+    d["source"] = {"file": str(png), "page": 1,
+                   "view": {"origin": [45.0 * k + shift_px[0], 70.0 * k + shift_px[1]], "scale": k}}
+    # an image has no text ids: cite the printed text as it would be read off the image
+    for f in [d["outline"], d["part"]] + d["cutouts"]:
         for ev in f["evidence"].values():
             if ev.get("text_id"):
-                ev.pop("text_id")
-                ev["text"] = "see drawing"
+                ev["text"] = page.text_by_id(ev.pop("text_id")).text
+    return d
+
+
+def scaled(d, i, key, value):
+    d["cutouts"][i][key] = value
+    d["cutouts"][i]["evidence"][key] = {"source": "scaled"}
+
+
+def test_raster_reading_checked_against_ink(drawings, mp_reading):
+    """On an image the contours are measured against the centres of the drawn strokes."""
+    d = raster_reading(drawings, mp_reading)
     r = check_part(as_part(d))
-    assert "PLACEMENT_MISMATCH" not in codes(r)
-    assert "INK_MISS" not in codes(r)
+    assert r.ok_to_export, [i.message for i in r.issues if i.severity == "block"]
+    assert not {"PLACEMENT_MISMATCH", "PLACEMENT_IMPRECISE", "INK_MISS"} & set(codes(r))
     assert "RASTER_ONLY" in codes(r, "info")
-    assert all(f["ink_coverage"] > 0.95 for f in r.summary["crosscheck"]["features"].values())
+    cc = r.summary["crosscheck"]
+    assert cc["tolerance_mm"] == pytest.approx(0.15)
+    for name, f in cc["features"].items():
+        assert f["ok"], name
+        # pdfium draws the vertical edges of this image up to 0.55 px off (the right edge's ink runs
+        # from 1648.05 to 1652.95 px around a true 1650), so allow 0.6 px; the measurement itself is
+        # good to about a tenth of a pixel
+        assert abs(f["median_offset_mm"]) < 0.06, (name, f)
+        assert f["p95_dev_mm"] < 0.06, (name, f)
     # a hole read 3 mm off is caught
-    d["cutouts"][0]["x"] = 18
-    d["cutouts"][0]["evidence"]["x"] = {"source": "scaled"}
+    scaled(d, 0, "x", 18)
+    assert "INK_MISS" in codes(check_part(as_part(d)), "block")
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda d: scaled(d, 0, "x", 15.3), id="hole 0.3 mm off"),
+    pytest.param(lambda d: scaled(d, 1, "y", 55.3), id="hole 0.3 mm off in y"),
+    pytest.param(lambda d: [scaled(d, i, "d", 6.8) for i in range(4)], id="diameter 0.2 mm large"),
+    pytest.param(lambda d: [scaled(d, i, "d", 6.4) for i in range(4)], id="diameter 0.2 mm small"),
+    pytest.param(lambda d: d["cutouts"][4].update(length_type="overall"), id="slot convention"),
+])
+def test_raster_catches_small_errors(drawings, mp_reading, change):
+    d = raster_reading(drawings, mp_reading)
+    change(d)
     r = check_part(as_part(d))
-    assert "INK_MISS" in codes(r, "block")
+    assert "INK_MISS" in codes(r, "block"), [i.message for i in r.issues]
+    assert "PLACEMENT_IMPRECISE" not in codes(r)
+
+
+def test_raster_placement_is_refined(drawings, mp_reading):
+    """A placement measured a pixel off is caught, and the check says what it should be."""
+    d = raster_reading(drawings, mp_reading, shift_px=(1.2, -0.9))
+    r = check_part(as_part(d))
+    assert "PLACEMENT_IMPRECISE" in codes(r, "block")
+    sv = r.summary["crosscheck"]["placement_fit"]["suggested_view"]
+    # the shift was (1.2, -0.9) px; what remains is the image's own error (see above)
+    assert sv["origin"] == pytest.approx([450.0, 700.0], abs=0.3)
+    assert sv["scale"] == pytest.approx(10.0, rel=5e-4)
+    assert sv["rotation"] == pytest.approx(0.0, abs=0.01)
+    d["source"]["view"] = sv
+    r = check_part(as_part(d))
+    assert r.ok_to_export and "PLACEMENT_IMPRECISE" not in codes(r)
+
+
+def test_raster_misread_outline_is_not_taken_for_a_placement_error(drawings, mp_reading):
+    d = raster_reading(drawings, mp_reading)
+    d["outline"]["width"] = 125
+    d["outline"]["evidence"]["width"] = {"source": "scaled"}
+    r = check_part(as_part(d))
+    assert "PLACEMENT_IMPRECISE" not in codes(r)
+    assert any(i.code == "INK_MISS" and "outline" in i.refs for i in r.issues if i.severity == "block")
