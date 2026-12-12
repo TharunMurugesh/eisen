@@ -1,0 +1,38 @@
+[project]
+name = "eisen"
+version = "0.1.0"
+description = "Reads sheet metal drawings into a verified part description (MDF JSON) and writes nesting-ready DXF. Claude does the reading through an MCP server; deterministic code checks the reading and writes the file."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+dependencies = [
+    "mcp>=2.3",           # MIT, official MCP Python SDK (v2 API: MCPServer, Client)
+    "pdfminer.six>=20260107",  # MIT, PDF vectors and text (line widths scaled by the CTM)
+    "pypdfium2>=4.30",    # Apache-2.0 / BSD-3, PDF rendering
+    "pillow>=10.0",       # MIT-CMU, images
+    "ezdxf>=1.3",         # MIT, DXF read and write
+    "shapely>=2.0",       # BSD-3, 2D geometry
+    "numpy>=1.26",        # BSD-3
+    "pydantic>=2.7",      # MIT
+]
+
+[project.scripts]
+eisen = "eisen.cli:main"
+eisen-mcp = "eisen.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",          # MIT
+    "reportlab>=4.0",     # BSD, synthetic test drawings only
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/eisen"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

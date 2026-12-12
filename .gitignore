@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+# Eisen outputs: exports default to eisen_out/ beside the drawing, tool images to mcp_images/
+eisen_out/
+mcp_images/
