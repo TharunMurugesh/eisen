@@ -293,10 +293,13 @@ def overlay_part(part: Part, max_px: int = 1600) -> list:
     img = rd.image.convert("RGB")
     draw = ImageDraw.Draw(img, "RGBA")
     f = _font(14)
-    for ct in placed:
+    for i, ct in enumerate(placed):
         pts = rd.to_px(ct.sample(step=1.5 / rd.px_per_unit))
         draw.line([tuple(p) for p in pts] + [tuple(pts[0])], fill=(230, 20, 20, 200), width=2)
-        cx, cy = pts.mean(axis=0)
+        if i == 0:  # the outline's label goes inside its upper-left corner, clear of features at its centre
+            cx, cy = pts[:, 0].min() + 6, pts[:, 1].min() + 22
+        else:
+            cx, cy = pts.mean(axis=0)
         draw.text((cx + 4, cy - 18), ct.owner, fill=(200, 0, 0, 255), font=f)
     o = rd.to_px(np.array([part.source.view.origin]))[0]
     draw.line([(o[0] - 8, o[1]), (o[0] + 8, o[1])], fill=(0, 160, 0, 255), width=2)
