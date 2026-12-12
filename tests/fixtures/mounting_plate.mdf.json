@@ -1,0 +1,177 @@
+{
+ "format": "MDF",
+ "version": "0.1",
+ "units": "mm",
+ "part": {
+  "id": "BRK-120-70-5",
+  "name": "Mounting Plate",
+  "revision": "A",
+  "material": "S235JR",
+  "thickness": 5,
+  "declared_mass_kg": 0.32,
+  "evidence": {
+   "units": {
+    "source": "printed",
+    "text_id": "p1:T20"
+   },
+   "material": {
+    "source": "printed",
+    "text_id": "p1:T16"
+   },
+   "thickness": {
+    "source": "printed",
+    "text_id": "p1:T7"
+   },
+   "declared_mass_kg": {
+    "source": "printed",
+    "text_id": "p1:T24"
+   }
+  }
+ },
+ "outline": {
+  "type": "rect",
+  "width": 120,
+  "height": 70,
+  "evidence": {
+   "width": {
+    "source": "printed",
+    "text_id": "p1:T8"
+   },
+   "height": {
+    "source": "printed",
+    "text_id": "p1:T5"
+   }
+  }
+ },
+ "cutouts": [
+  {
+   "id": "H1",
+   "type": "circle",
+   "x": 15,
+   "y": 55,
+   "d": 6.6,
+   "evidence": {
+    "x": {
+     "source": "printed",
+     "text_id": "p1:T1"
+    },
+    "y": {
+     "source": "derived",
+     "calc": "70 - 15"
+    },
+    "d": {
+     "source": "printed",
+     "text_id": "p1:T3"
+    }
+   }
+  },
+  {
+   "id": "H2",
+   "type": "circle",
+   "x": 105,
+   "y": 55,
+   "d": 6.6,
+   "evidence": {
+    "x": {
+     "source": "assumed",
+     "rule": "mirror of H1 about the vertical centre line",
+     "calc": "120 - 15"
+    },
+    "y": {
+     "source": "derived",
+     "calc": "70 - 15"
+    },
+    "d": {
+     "source": "printed",
+     "text_id": "p1:T3"
+    }
+   }
+  },
+  {
+   "id": "H3",
+   "type": "circle",
+   "x": 15,
+   "y": 15,
+   "d": 6.6,
+   "evidence": {
+    "x": {
+     "source": "printed",
+     "text_id": "p1:T1"
+    },
+    "y": {
+     "source": "assumed",
+     "rule": "mirror of H1 about the horizontal centre line",
+     "calc": "15"
+    },
+    "d": {
+     "source": "printed",
+     "text_id": "p1:T3"
+    }
+   }
+  },
+  {
+   "id": "H4",
+   "type": "circle",
+   "x": 105,
+   "y": 15,
+   "d": 6.6,
+   "evidence": {
+    "x": {
+     "source": "assumed",
+     "rule": "mirror of H1 about both centre lines",
+     "calc": "120 - 15"
+    },
+    "y": {
+     "source": "assumed",
+     "rule": "mirror of H1 about both centre lines",
+     "calc": "15"
+    },
+    "d": {
+     "source": "printed",
+     "text_id": "p1:T3"
+    }
+   }
+  },
+  {
+   "id": "S1",
+   "type": "slot",
+   "x": 60,
+   "y": 35,
+   "length": 20,
+   "width": 8,
+   "length_type": "center_to_center",
+   "evidence": {
+    "x": {
+     "source": "assumed",
+     "rule": "on the vertical centre line",
+     "calc": "120 / 2"
+    },
+    "y": {
+     "source": "assumed",
+     "rule": "on the horizontal centre line",
+     "calc": "70 / 2"
+    },
+    "length": {
+     "source": "printed",
+     "text_id": "p1:T4",
+     "note": "extension lines at the arc centres"
+    },
+    "width": {
+     "source": "printed",
+     "text_id": "p1:T6"
+    }
+   }
+  }
+ ],
+ "source": {
+  "file": "{DRAWING}",
+  "page": 1,
+  "view": {
+   "origin": [
+    45.0,
+    70.0
+   ],
+   "scale": 1.0
+  }
+ }
+}
