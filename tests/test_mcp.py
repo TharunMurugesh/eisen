@@ -82,6 +82,25 @@ def test_check_overlay_export_and_job(drawings, mp_reading, tmp_path):
         "BRK-120-70-5", "S235JR", "5", "BRK-120-70-5_S235JR_5mm.dxf")
 
 
+def test_job_leaves_out_what_was_not_exported(mp_reading, tmp_path):
+    """A job must only name DXFs that exist and passed the checks; duplicates would be cut twice."""
+    out = json.loads(texts(call("export_dxf", {"part": mp_reading, "out_dir": str(tmp_path)}))[0])
+    reading = tmp_path / "reading.mdf.json"  # a reading that was never exported
+    reading.write_text(json.dumps(mp_reading))
+    copy = tmp_path / "copy" / Path(out["mdf_json"]).name  # the same part exported a second time
+    copy.parent.mkdir()
+    for f in Path(out["mdf_json"]).parent.glob(Path(out["mdf_json"]).name.removesuffix(".mdf.json") + ".*"):
+        (copy.parent / f.name).write_bytes(f.read_bytes())
+    files = [out["mdf_json"], out["mdf_json"], str(reading), str(copy)]
+    job = json.loads(texts(call("write_job_file", {"part_files": files, "out_path": str(tmp_path / "job.csv")}))[0])
+    assert job["rows"] == 2  # the export and its copy; the reading is left out, the repeat counted once
+    problems = " | ".join(job["problems"])
+    assert "listed more than once" in problems
+    assert "reading.mdf.json: not an Eisen export" in problems
+    assert "is in the job 2 times" in problems
+    assert all(r["dxf_file"] != "reading.dxf" for r in csv.DictReader(open(tmp_path / "job.csv")))
+
+
 def test_export_refuses_blocking_issues(mp_reading, tmp_path):
     mp_reading["cutouts"][0]["d"] = 6.8
     out = json.loads(texts(call("export_dxf", {"part": mp_reading, "out_dir": str(tmp_path)}))[0])

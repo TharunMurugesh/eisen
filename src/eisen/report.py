@@ -113,8 +113,13 @@ JOB_COLUMNS = ["part_id", "revision", "material", "thickness", "units", "quantit
 def write_job_csv(part_files: list[str | Path], out_path: str | Path) -> dict:
     rows = []
     problems = []
+    listed: set = set()
     for f in part_files:
         f = Path(f).expanduser().resolve()
+        if f in listed:
+            problems.append(f"{f.name}: listed more than once; included once")
+            continue
+        listed.add(f)
         try:
             part = Part.model_validate_json(f.read_text())
         except (OSError, ValueError) as e:
@@ -123,9 +128,11 @@ def write_job_csv(part_files: list[str | Path], out_path: str | Path) -> dict:
         stem = f.name.removesuffix(".mdf.json")
         dxf = f.with_name(stem + ".dxf")
         meta_file = f.with_name(stem + ".export.json")
-        meta = json.loads(meta_file.read_text()) if meta_file.exists() else {}
-        if not dxf.exists():
-            problems.append(f"{f.name}: no DXF next to it ({dxf.name})")
+        if not dxf.exists() or not meta_file.exists():
+            missing = dxf.name if not dxf.exists() else meta_file.name
+            problems.append(f"{f.name}: not an Eisen export ({missing} is missing next to it), so it was left out of the job")
+            continue
+        meta = json.loads(meta_file.read_text())
         rows.append({
             "part_id": part.part.id or stem, "revision": part.part.revision or "", "material": part.part.material or "",
             "thickness": f"{part.part.thickness:g}" if part.part.thickness else "", "units": part.units,
@@ -134,6 +141,13 @@ def write_job_csv(part_files: list[str | Path], out_path: str | Path) -> dict:
             "source_page": part.source.page if part.source else "",
             "blocking": meta.get("counts", {}).get("block", ""), "to_review": meta.get("counts", {}).get("review", ""),
         })
+    seen: dict = {}
+    for r in rows:
+        seen.setdefault((r["part_id"], r["revision"]), []).append(r["dxf_file"])
+    for (pid, rev), files in seen.items():
+        if len(files) > 1:
+            problems.append(f"{pid}{' rev ' + rev if rev else ''} is in the job {len(files)} times ({', '.join(files)}); "
+                            "a nester would cut it that many times over, so check the quantities")
     out = Path(out_path).expanduser().resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", newline="", encoding="utf-8") as fh:
