@@ -1,0 +1,380 @@
+"""MCP server: Claude reads drawings with these tools; deterministic code checks the reading and writes files.
+
+Run with `eisen-mcp` (stdio). Drawings and crops returned by these tools go into Claude's context.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import math
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+from PIL import Image as PILImage
+from PIL import ImageDraw, ImageFont
+
+from mcp.server.mcpserver import Image, MCPServer
+
+from . import __version__
+from .dxf import PROFILES, dxf_filename, write_dxf
+from .geometry import part_contours, to_sheet_fn
+from .report import part_report_md, write_job_csv
+from .schema import Part
+from .sheet import DRAWING_EXTENSIONS, Arc, Line, Render, load_sheet, render, sheet_format, width_histogram
+from .units import scale_hints, unit_hints
+from .validate import check_part as run_checks
+from .validate import contours_for_export
+
+INSTRUCTIONS = """\
+Eisen turns sheet metal drawings (PDF or image) into a verified part description (MDF JSON) and a nesting-ready DXF.
+You read the drawing; the tools measure, check and write the files. Never guess a number: every value must come from the drawing.
+
+For each drawing:
+1. open_drawing(path): sheet size, primitive counts, unit and scale hints, and an overview image.
+2. Read the title block and notes (part id, revision, material, thickness, units, scale, mass). get_text gives exact strings with ids;
+   view_region zooms in (its blue grid is in sheet coordinates).
+3. Find the flat view. get_geometry(region) lists drawn lines and circles in sheet coordinates; the thickest solid lines are the outline.
+   Set source.view.origin to the sheet position of the outline's lower-left corner, and source.view.scale to sheet units per part unit
+   (PDF in mm: 1 at 1:1, 0.5 at 1:2; an inch part at 1:1 is 25.4; images: pixels per part unit, measured from a known dimension).
+4. Write the part. Origin at the outline's lower-left corner, x right, y up. Features: circle (x, y, d), slot (x, y, length, width,
+   length_type, angle), rect (centre x, y, width, height, corner_radius, angle), profile (lines and arcs). Give every value evidence:
+   printed (text_id from get_text, or text when there is no text layer), derived (calc from printed numbers, e.g. "70 - 15"),
+   assumed (rule, e.g. symmetric about a drawn centre line, plus calc; always reviewed), scaled (measured; needs a person's approval).
+   Slots: if the length's extension lines touch the end-arc centres it is center_to_center; at the tips it is overall.
+   Material or thickness not on the drawing: leave null and ask the user. Never default them. Quantity usually comes from the user.
+5. check_part(part): fix every "block" issue. Take DRAWN_MISMATCH and UNEXPLAINED_GEOMETRY seriously: a mismatch means a misread
+   value or a wrong placement; unexplained lines inside the part may be a missed feature.
+6. overlay_part(part): look at the red reading over the drawing.
+7. export_dxf(part): writes the DXF, the MDF JSON and a review report, then verifies the DXF. Tell the user what is left to review:
+   a person approves every part before it is cut.
+Several drawings or pages: repeat per part, then write_job_file with the exported .mdf.json files.
+Sheet coordinates: origin at the sheet's lower-left corner, y up; millimetres for PDFs, pixels for images.
+"""
+
+server = MCPServer(name="eisen", title="Eisen drawing reader", instructions=INSTRUCTIONS, version=__version__)
+
+log = logging.getLogger("eisen")
+
+
+# ---- helpers ------------------------------------------------------------------------------------------
+
+def _png(img: PILImage.Image) -> Image:
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return Image(data=buf.getvalue(), format="png")
+
+
+def _font(size: int):
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:  # very old Pillow
+        return ImageFont.load_default()
+
+
+def _nice_step(span: float) -> float:
+    raw = span / 8
+    mag = 10 ** math.floor(math.log10(raw))
+    for m in (1, 2, 5, 10):
+        if raw <= m * mag:
+            return m * mag
+    return 10 * mag
+
+
+def _draw_grid(img: PILImage.Image, rd: Render, units: str) -> PILImage.Image:
+    img = img.convert("RGB")
+    draw = ImageDraw.Draw(img, "RGBA")
+    x0, y0, x1, y1 = rd.region
+    step = _nice_step(max(x1 - x0, y1 - y0))
+    f = _font(12)
+    x = math.ceil(x0 / step) * step
+    while x <= x1:
+        px = (x - x0) * rd.px_per_unit
+        draw.line([(px, 0), (px, img.height)], fill=(60, 120, 255, 70), width=1)
+        draw.text((px + 2, 2), f"{x:g}", fill=(30, 80, 220, 255), font=f)
+        x += step
+    y = math.ceil(y0 / step) * step
+    while y <= y1:
+        py = (y1 - y) * rd.px_per_unit
+        draw.line([(0, py), (img.width, py)], fill=(60, 120, 255, 70), width=1)
+        draw.text((2, py + 2), f"{y:g}", fill=(30, 80, 220, 255), font=f)
+        y += step
+    draw.text((img.width - 70, img.height - 16), f"grid {step:g} {units}", fill=(30, 80, 220, 255), font=f)
+    return img
+
+
+def _region(x0, y0, x1, y1):
+    vals = [x0, y0, x1, y1]
+    if all(v is None for v in vals):
+        return None
+    if any(v is None for v in vals):
+        raise ValueError("Give all four of x0, y0, x1, y1, or none for the whole sheet")
+    return (float(x0), float(y0), float(x1), float(y1))
+
+
+def _in_region(bbox, region) -> bool:
+    if region is None:
+        return True
+    return not (bbox[2] < region[0] or bbox[0] > region[2] or bbox[3] < region[1] or bbox[1] > region[3])
+
+
+def _r(v: float, nd: int = 4) -> float:
+    return round(float(v), nd)
+
+
+def _source_sheet(part: Part):
+    if not (part.source and part.source.file):
+        raise ValueError("part.source.file is missing: say which drawing this part was read from")
+    return load_sheet(part.source.file)
+
+
+# ---- tools --------------------------------------------------------------------------------------------
+
+@server.tool(structured_output=False)
+def list_drawings(folder: str, recursive: bool = False) -> str:
+    """List the drawings (PDF and images) in a folder, for batch work."""
+    root = Path(folder).expanduser().resolve()
+    if not root.is_dir():
+        raise ValueError(f"Not a folder: {root}")
+    it = root.rglob("*") if recursive else root.iterdir()
+    files = sorted(p for p in it if p.is_file() and p.suffix.lower() in DRAWING_EXTENSIONS)
+    out = [{"path": str(p), "kind": "pdf" if p.suffix.lower() == ".pdf" else "image", "bytes": p.stat().st_size} for p in files]
+    return json.dumps({"folder": str(root), "count": len(out), "drawings": out}, indent=1)
+
+
+@server.tool(structured_output=False)
+def open_drawing(path: str) -> list:
+    """Open a drawing: sheet size and format, primitive counts per page, line widths, unit and scale hints, and an overview image of page 1."""
+    sheet = load_sheet(path)
+    pages = []
+    all_texts = []
+    for pg in sheet.pages[:20]:
+        circles = sum(1 for a in pg.arcs if a.is_circle)
+        info = {"page": pg.number, "size": [_r(pg.width, 2), _r(pg.height, 2)], "units": pg.units}
+        if pg.units == "mm":
+            info.update({
+                "format": sheet_format(pg.width, pg.height), "rotation": pg.rotation, "lines": len(pg.lines),
+                "arcs": len(pg.arcs) - circles, "circles": circles, "other_curves": len(pg.curves),
+                "filled_shapes": len(pg.filled), "texts": len(pg.texts), "embedded_images": pg.images,
+                "line_widths_mm": width_histogram(pg),
+            })
+            if pg.undecoded_chars:
+                info["undecoded_chars"] = pg.undecoded_chars
+        pages.append(info)
+        all_texts += [t.text for t in pg.texts]
+    notes = []
+    if sheet.kind == "image":
+        notes.append("Image: no text layer and no vector geometry. Read values visually with view_region; give printed evidence as text. "
+                     "Measure the view placement in pixels (the grid in view_region helps); the check compares the reading with the ink.")
+    else:
+        p1 = sheet.pages[0]
+        if not p1.texts and p1.has_vectors:
+            notes.append("No text layer: the text is drawn as lines (for example SHX fonts). Read it visually and give printed evidence as text.")
+        if not p1.has_vectors and p1.images:
+            notes.append("Scanned page: an embedded image, no vectors. Read visually; the check compares the reading with the ink.")
+    if len(sheet.pages) > 1:
+        notes.append(f"{len(sheet.pages)} pages: usually one part per page. Use page= on the other tools.")
+    summary = {
+        "file": str(sheet.path), "kind": sheet.kind, "sha256": sheet.sha256[:16], "pages": len(sheet.pages),
+        "page_info": pages, "unit_hints": unit_hints(all_texts), "scale_hints": scale_hints(all_texts), "notes": notes,
+    }
+    rd = render(sheet, 1, max_px=1400)
+    return [json.dumps(summary, indent=1, ensure_ascii=False), _png(_draw_grid(rd.image, rd, sheet.pages[0].units))]
+
+
+@server.tool(structured_output=False)
+def view_region(path: str, page: int = 1, x0: float | None = None, y0: float | None = None, x1: float | None = None,
+                y1: float | None = None, max_px: int = 1600, grid: bool = True) -> list:
+    """Render part of a sheet as an image to read it closely. Region in sheet coordinates (origin lower-left, y up;
+    mm for PDFs, pixels for images); omit it for the whole sheet. The blue grid is labelled in sheet coordinates."""
+    sheet = load_sheet(path)
+    rd = render(sheet, page, _region(x0, y0, x1, y1), max_px=max(200, min(max_px, 2400)))
+    img = _draw_grid(rd.image, rd, sheet.page(page).units) if grid else rd.image
+    x0r, y0r, x1r, y1r = rd.region
+    info = f"page {page}, region x {x0r:g}..{x1r:g}, y {y0r:g}..{y1r:g} ({sheet.page(page).units}); 1 px = {1 / rd.px_per_unit:.4g} {sheet.page(page).units}"
+    return [info, _png(img)]
+
+
+@server.tool(structured_output=False)
+def get_text(path: str, page: int = 1, x0: float | None = None, y0: float | None = None, x1: float | None = None,
+             y1: float | None = None, contains: str | None = None, limit: int = 300) -> str:
+    """Text items from the PDF's text layer with ids (cite them as evidence text_id), centre position, angle and height.
+    Optionally only those in a region or containing a string."""
+    sheet = load_sheet(path)
+    pg = sheet.page(page)
+    region = _region(x0, y0, x1, y1)
+    items = [t for t in pg.texts if _in_region(t.bbox, region) and (not contains or contains.lower() in t.text.lower())]
+    head = {"page": page, "units": pg.units, "total_on_page": len(pg.texts), "returned": min(len(items), limit)}
+    if sheet.kind == "image" or not pg.texts:
+        head["note"] = "No text layer here. Read the text visually with view_region and give printed evidence as text."
+    lines = [json.dumps(head)]
+    for t in items[:limit]:
+        lines.append(json.dumps({"id": t.id, "text": t.text, "x": _r(t.x, 2), "y": _r(t.y, 2), "angle": t.angle, "size": _r(t.size, 2)},
+                                ensure_ascii=False))
+    if len(items) > limit:
+        lines.append(json.dumps({"truncated": len(items) - limit, "hint": "narrow the region or use contains"}))
+    return "\n".join(lines)
+
+
+@server.tool(structured_output=False)
+def get_geometry(path: str, page: int = 1, x0: float | None = None, y0: float | None = None, x1: float | None = None,
+                 y1: float | None = None, solid_only: bool = False, min_length: float = 0.0, min_width: float = 0.0,
+                 limit: int = 300) -> str:
+    """Drawn lines, arcs and circles (Bézier curves already fitted to exact arcs) in sheet coordinates, with stroke width
+    and dash flag. Thickest first, then longest. Narrow with a region, solid_only, min_length or min_width."""
+    sheet = load_sheet(path)
+    pg = sheet.page(page)
+    if sheet.kind == "image" or not pg.has_vectors:
+        return json.dumps({"page": page, "note": "No vector geometry here (image or scan). Use view_region and measure visually."})
+    region = _region(x0, y0, x1, y1)
+    rows = []
+    for ln in pg.lines:
+        bb = (min(ln.x1, ln.x2), min(ln.y1, ln.y2), max(ln.x1, ln.x2), max(ln.y1, ln.y2))
+        if not _in_region(bb, region) or ln.length() < min_length:
+            continue
+        rows.append((ln.style.width, ln.length(), {"id": ln.id, "type": "line", "x1": _r(ln.x1), "y1": _r(ln.y1), "x2": _r(ln.x2),
+                                                   "y2": _r(ln.y2), "len": _r(ln.length(), 3), "w": _r(ln.style.width, 3), "dashed": ln.style.dashed}))
+    for a in pg.arcs:
+        bb = (a.cx - a.r, a.cy - a.r, a.cx + a.r, a.cy + a.r)
+        length = abs(math.radians(a.sweep)) * a.r
+        if not _in_region(bb, region) or length < min_length:
+            continue
+        row = {"id": a.id, "type": "circle" if a.is_circle else "arc", "cx": _r(a.cx), "cy": _r(a.cy), "r": _r(a.r),
+               "d": _r(2 * a.r)} if a.is_circle else {"id": a.id, "type": "arc", "cx": _r(a.cx), "cy": _r(a.cy), "r": _r(a.r),
+                                                      "start": _r(a.start, 3), "sweep": _r(a.sweep, 3)}
+        row.update({"w": _r(a.style.width, 3), "dashed": a.style.dashed})
+        if a.approx:
+            row["from_polygon"] = True
+        rows.append((a.style.width, length, row))
+    for cv in pg.curves:
+        xs, ys = [p[0] for p in cv.points], [p[1] for p in cv.points]
+        bb = (min(xs), min(ys), max(xs), max(ys))
+        if not _in_region(bb, region):
+            continue
+        rows.append((cv.style.width, 0.0, {"id": cv.id, "type": "curve", "bbox": [_r(v) for v in bb], "points": len(cv.points),
+                                           "w": _r(cv.style.width, 3), "dashed": cv.style.dashed}))
+    rows = [r for r in rows if r[0] >= min_width and (not solid_only or not r[2]["dashed"])]
+    rows.sort(key=lambda r: (-round(r[0], 3), -r[1]))
+    head = {"page": page, "units": pg.units, "matching": len(rows), "returned": min(len(rows), limit)}
+    out = [json.dumps(head)] + [json.dumps(r[2]) for r in rows[:limit]]
+    if len(rows) > limit:
+        out.append(json.dumps({"truncated": len(rows) - limit, "hint": "narrow the region, or use solid_only / min_width"}))
+    return "\n".join(out)
+
+
+@server.tool(structured_output=False)
+def check_part(part: Part) -> str:
+    """Check a reading: geometry (closed, inside, no overlaps, thin webs), every value's evidence against the printed text,
+    mass against the printed mass, and the part against the drawn geometry (or ink, for images). Severity: block stops export,
+    review goes to the person approving, info is context."""
+    report = run_checks(part)
+    d = report.as_dict()
+    return json.dumps(d, indent=1, ensure_ascii=False)
+
+
+@server.tool(structured_output=False)
+def overlay_part(part: Part, max_px: int = 1600) -> list:
+    """Draw the reading (red) over the drawing at source.view, with feature ids, to confirm it visually. Green cross: part origin."""
+    sheet = _source_sheet(part)
+    if not part.source.view:
+        raise ValueError("part.source.view is missing: give origin and scale so the part can be placed on the drawing")
+    outline, cuts, errors = part_contours(part)
+    if outline is None:
+        raise ValueError(f"The outline can't be built: {errors[0]}")
+    fn = to_sheet_fn(part.source.view)
+    placed = [c.transformed(fn) for c in [outline] + cuts]
+    x0, y0, x1, y1 = placed[0].bbox()
+    pg = sheet.page(part.source.page)
+    m = 0.12 * max(x1 - x0, y1 - y0) + (2.0 if pg.units == "mm" else 10.0)
+    rd = render(sheet, part.source.page, (x0 - m, y0 - m, x1 + m, y1 + m), max_px=max(200, min(max_px, 2400)))
+    img = rd.image.convert("RGB")
+    draw = ImageDraw.Draw(img, "RGBA")
+    f = _font(14)
+    for ct in placed:
+        pts = rd.to_px(ct.sample(step=1.5 / rd.px_per_unit))
+        draw.line([tuple(p) for p in pts] + [tuple(pts[0])], fill=(230, 20, 20, 200), width=2)
+        cx, cy = pts.mean(axis=0)
+        draw.text((cx + 4, cy - 18), ct.owner, fill=(200, 0, 0, 255), font=f)
+    o = rd.to_px(np.array([part.source.view.origin]))[0]
+    draw.line([(o[0] - 8, o[1]), (o[0] + 8, o[1])], fill=(0, 160, 0, 255), width=2)
+    draw.line([(o[0], o[1] - 8), (o[0], o[1] + 8)], fill=(0, 160, 0, 255), width=2)
+    notes = [f"{len(errors)} feature(s) could not be built: " + "; ".join(str(e) for e in errors)] if errors else []
+    return ["Red: the reading. Black: the drawing. Where they differ, the reading or the placement is wrong." + (" " + notes[0] if notes else ""),
+            _png(img)]
+
+
+def _default_out_dir(part: Part) -> Path:
+    env = os.environ.get("EISEN_OUT_DIR")
+    if env:
+        return Path(env).expanduser().resolve()
+    if part.source and part.source.file:
+        return Path(part.source.file).expanduser().resolve().parent / "eisen_out"
+    return Path.cwd() / "eisen_out"
+
+
+@server.tool(structured_output=False)
+def export_dxf(part: Part, out_dir: str | None = None, profile: str = "default") -> str:
+    """Check the part, then write the nesting DXF (AutoCAD 2000 ASCII unless the profile says otherwise), the part as
+    .mdf.json and a review report (.report.md), and verify the DXF by reading it back. Refuses while any issue blocks.
+    Profiles: default, r12, circles-as-polylines."""
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown profile '{profile}'. Choose one of: {', '.join(PROFILES)}")
+    report = run_checks(part)
+    d = report.as_dict()
+    if not report.ok_to_export:
+        return json.dumps({"exported": False, "reason": "blocking issues", "blocking": [i for i in d["issues"] if i["severity"] == "block"]},
+                          indent=1, ensure_ascii=False)
+    outline, cuts = contours_for_export(part)
+    out = Path(out_dir).expanduser().resolve() if out_dir else _default_out_dir(part)
+    fallback = Path(part.source.file).stem if part.source and part.source.file else "part"
+    name = dxf_filename(part, fallback)
+    if part.source and part.source.page > 1 and not part.part.id:
+        name = name.replace(".dxf", f"_p{part.source.page}.dxf")
+    dxf_path = out / name
+    stem = dxf_path.name.removesuffix(".dxf")
+    verification = write_dxf(part, outline, cuts, dxf_path, PROFILES[profile])
+    mdf_path = out / f"{stem}.mdf.json"
+    mdf_path.write_text(part.model_dump_json(indent=2, exclude_none=True), encoding="utf-8")
+    report_path = out / f"{stem}.report.md"
+    report_path.write_text(part_report_md(part, report, verification, dxf_path.name), encoding="utf-8")
+    (out / f"{stem}.export.json").write_text(json.dumps({"counts": d["counts"], "dxf_ok": verification["ok"],
+                                                          "profile": profile, "summary": d["summary"]}, indent=1), encoding="utf-8")
+    return json.dumps({
+        "exported": True,
+        "dxf": str(dxf_path), "mdf_json": str(mdf_path), "report": str(report_path),
+        "dxf_verified": verification["ok"],
+        "failed_dxf_checks": [c for c in verification["checks"] if not c["ok"]],
+        "to_review": [f"{i['code']}: {i['message']}" for i in d["issues"] if i["severity"] == "review"],
+        "note": "A person must approve this part before it is cut.",
+    }, indent=1, ensure_ascii=False)
+
+
+@server.tool(structured_output=False)
+def write_job_file(part_files: list[str], out_path: str) -> str:
+    """Write the nesting job file (CSV: part, material, thickness, quantity, DXF) from exported .mdf.json files,
+    and group the parts by material and thickness."""
+    return json.dumps(write_job_csv(part_files, out_path), indent=1, ensure_ascii=False)
+
+
+@server.prompt()
+def read_drawing(path: str) -> str:
+    """Read one drawing into a verified part and DXF."""
+    return (f"Read the drawing at {path} with the eisen tools and produce a verified part and DXF. "
+            "Follow the eisen workflow: open_drawing, read the title block and dimensions (get_text, view_region), place the view "
+            "(get_geometry), write the part with evidence for every value, check_part until nothing blocks, overlay_part to confirm, "
+            "then export_dxf. Ask me for anything the drawing does not say (material, thickness, quantity). "
+            "Finish with what a person still needs to review.")
+
+
+def main():
+    logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
+    for noisy in ("pdfminer", "ezdxf", "PIL"):
+        logging.getLogger(noisy).setLevel(logging.ERROR)
+    server.run("stdio")
+
+
+if __name__ == "__main__":
+    main()

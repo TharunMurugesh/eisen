@@ -1,0 +1,113 @@
+"""The server through the MCP protocol: in-process, and once over stdio as Claude Code runs it."""
+
+import asyncio
+import csv
+import json
+from pathlib import Path
+
+import pytest
+from mcp import Client, StdioServerParameters
+
+from eisen.server import server
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = {"list_drawings", "open_drawing", "view_region", "get_text", "get_geometry", "check_part", "overlay_part",
+         "export_dxf", "write_job_file"}
+
+
+def call(tool, args):
+    async def go():
+        async with Client(server) as c:
+            return await c.call_tool(tool, args)
+    return asyncio.run(go())
+
+
+def texts(res):
+    return [b.text for b in res.content if b.type == "text"]
+
+
+def images(res):
+    return [b for b in res.content if b.type == "image"]
+
+
+def test_tools_and_schema():
+    async def go():
+        async with Client(server) as c:
+            tools = {t.name: t for t in (await c.list_tools()).tools}
+            prompts = [p.name for p in (await c.list_prompts()).prompts]
+            return tools, prompts
+    tools, prompts = asyncio.run(go())
+    assert set(tools) == TOOLS
+    assert "read_drawing" in prompts
+    schema = json.dumps(tools["check_part"].input_schema)
+    for name in ("CircleCut", "SlotCut", "Evidence", "View", "length_type"):
+        assert name in schema
+
+
+def test_open_and_read(drawings):
+    path = str(drawings["mounting_plate"][0])
+    res = call("open_drawing", {"path": path})
+    assert not res.is_error
+    summary = json.loads(texts(res)[0])
+    assert summary["page_info"][0]["circles"] == 4
+    assert summary["unit_hints"] == {"mm": ["mm"]}
+    assert len(images(res)) == 1
+    lines = texts(call("get_text", {"path": path, "contains": "Ø"}))[0].splitlines()
+    item = json.loads(lines[1])
+    assert item["text"] == "4×Ø6.6" and item["angle"] == -45
+    geo = texts(call("get_geometry", {"path": path, "min_width": 0.45, "x0": 40, "y0": 65, "x1": 170, "y1": 145}))[0].splitlines()
+    rows = [json.loads(r) for r in geo[1:]]
+    assert sum(1 for r in rows if r["type"] == "circle") == 4
+    res = call("view_region", {"path": path, "x0": 40, "y0": 60, "x1": 170, "y1": 150})
+    assert len(images(res)) == 1
+
+
+def test_check_overlay_export_and_job(drawings, mp_reading, tmp_path):
+    res = call("check_part", {"part": mp_reading})
+    report = json.loads(texts(res)[0])
+    assert report["ok_to_export"]
+    res = call("overlay_part", {"part": mp_reading})
+    assert len(images(res)) == 1
+    res = call("export_dxf", {"part": mp_reading, "out_dir": str(tmp_path)})
+    out = json.loads(texts(res)[0])
+    assert out["exported"] and out["dxf_verified"]
+    for key in ("dxf", "mdf_json", "report"):
+        assert Path(out[key]).exists()
+    assert "Values and where they came from" in Path(out["report"]).read_text()
+    res = call("write_job_file", {"part_files": [out["mdf_json"]], "out_path": str(tmp_path / "job.csv")})
+    job = json.loads(texts(res)[0])
+    assert job["rows"] == 1 and not job["problems"]
+    row = next(csv.DictReader(open(tmp_path / "job.csv")))
+    assert (row["part_id"], row["material"], row["thickness"], row["dxf_file"]) == (
+        "BRK-120-70-5", "S235JR", "5", "BRK-120-70-5_S235JR_5mm.dxf")
+
+
+def test_export_refuses_blocking_issues(mp_reading, tmp_path):
+    mp_reading["cutouts"][0]["d"] = 6.8
+    out = json.loads(texts(call("export_dxf", {"part": mp_reading, "out_dir": str(tmp_path)}))[0])
+    assert out["exported"] is False
+    assert any(i["code"] == "PRINTED_MISMATCH" for i in out["blocking"])
+    assert not list(tmp_path.glob("*.dxf"))
+
+
+def test_bad_input_is_a_clear_error():
+    res = call("check_part", {"part": {"units": "mm", "outline": {"type": "rect", "width": 10, "height": 5},
+                                       "cutouts": [{"id": "H", "type": "circle", "x": 1, "y": 1, "diameter": 2}]}})
+    assert res.is_error
+    assert "diameter" in " ".join(texts(res))
+    res = call("open_drawing", {"path": "/no/such/file.pdf"})
+    assert res.is_error
+
+
+def test_stdio_server_as_claude_code_runs_it(drawings):
+    """Spawn `eisen-mcp` over stdio, list the tools and read text: the real protocol path."""
+    params = StdioServerParameters(command="uv", args=["run", "--quiet", "eisen-mcp"], cwd=str(ROOT))
+
+    async def go():
+        async with Client(params, read_timeout_seconds=120) as c:
+            tools = {t.name for t in (await c.list_tools()).tools}
+            res = await c.call_tool("get_text", {"path": str(drawings["mounting_plate"][0]), "contains": "S235"})
+            return tools, res
+    tools, res = asyncio.run(go())
+    assert tools == TOOLS
+    assert json.loads(texts(res)[0].splitlines()[1])["text"] == "S235JR"
