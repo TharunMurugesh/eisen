@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from eisen.geometry import Contour, bulge_arc, density_for, mass_kg, part_contours, reverse
+from eisen.geometry import Contour, bulge_arc, density_for, mass_kg, part_contours, rect_verts, reverse
 from eisen.schema import Part
 
 
@@ -92,3 +92,12 @@ def test_inch_part_mass_uses_inches(parts):
     kg, rho, _ = mass_kg(p, outline, cuts)
     area_in2 = outline.area() - sum(c.area() for c in cuts)
     assert kg == pytest.approx(area_in2 * 0.125 * 25.4 ** 3 * 2.70 / 1e6)
+
+
+def test_sampling_a_large_contour_keeps_every_vertex():
+    """Past the point cap the step widens; thinning afterwards would cut corners off the reference."""
+    big = Contour(owner="sheet", kind="poly", verts=rect_verts(1500, 750, 3000, 1500, 0))
+    pts = big.sample(0.05, max_points=20000)
+    assert len(pts) <= 20000
+    kept = {(round(x, 9), round(y, 9)) for x, y in pts}
+    assert {(round(x, 9), round(y, 9)) for x, y, _ in big.verts} <= kept

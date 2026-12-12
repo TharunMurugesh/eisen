@@ -97,6 +97,9 @@ class Contour:
             return np.column_stack([self.cx + self.r * np.cos(t), self.cy + self.r * np.sin(t)])
         out = []
         n = len(self.verts)
+        if step is not None:
+            # widen the step rather than thin the points afterwards, so every vertex and arc end is kept
+            step = max(step, self.perimeter() / max(1, max_points - 2 * n))
         for i in range(n):
             x0, y0, b = self.verts[i]
             x1, y1, _ = self.verts[(i + 1) % n]
@@ -110,10 +113,7 @@ class Contour:
                 k = max(2, int(math.ceil(abs(math.degrees(sweep))))) if step is None else max(2, int(math.ceil(abs(sweep) * r / step)))
                 t = a0 + sweep * np.arange(k) / k
                 out.append(np.column_stack([cx + r * np.cos(t), cy + r * np.sin(t)]))
-        pts = np.vstack(out)
-        if len(pts) > max_points:
-            pts = pts[:: int(math.ceil(len(pts) / max_points))]
-        return pts
+        return np.vstack(out)
 
     def to_polygon(self, step: float) -> shapely.Polygon:
         return shapely.Polygon(self.sample(step))
