@@ -454,9 +454,21 @@ def check_part(part: Part, sheet: Sheet | None = None, tol_mm: float = 0.05) -> 
             if abs(kg - info.declared_mass_kg) <= allowed:
                 issues.append(Issue("info", "MASS_OK", f"Computed mass {kg:.3f} kg matches the printed {info.declared_mass_kg} kg ({label}, {rho} g/cm³).", []))
             else:
+                # drafters often leave the holes, or every cutout, out of the printed mass
+                hint = ""
+                for leave_out, what in ((lambda c: c.kind == "circle", "the round holes"), (lambda c: True, "any cutouts")):
+                    kept = [c for c in cuts if not leave_out(c)]
+                    if len(kept) == len(cuts):
+                        continue
+                    alt = mass_kg(part, outline, kept)[0]
+                    if abs(alt - info.declared_mass_kg) <= allowed:
+                        hint = (f" Without {what} it would be {alt:.3f} kg, which matches: the printed mass probably leaves them out, "
+                                "so this is likely not a misreading.")
+                        break
                 issues.append(Issue("review", "MASS_MISMATCH",
                                     f"Computed mass {kg:.3f} kg ({label}, {rho} g/cm³) does not match the printed {info.declared_mass_kg} kg "
-                                    f"(allowed ±{allowed:.3f} kg). A dimension, the thickness or a feature may be misread.", []))
+                                    f"(allowed ±{allowed:.3f} kg)."
+                                    + (hint or " A dimension, the thickness or a feature may be misread."), []))
     elif info.material:
         known = density_for(info.material)
         if known is None:

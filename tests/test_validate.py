@@ -330,3 +330,16 @@ def test_repeated_issues_are_grouped():
     assert [i["code"] for i in issues] == ["X", "Y"]
     assert issues[0]["count"] == 5 and issues[0]["refs"] == [f"f{k}" for k in range(5)]
     assert len(r.as_dict()["issues"]) == 6
+
+
+def test_mass_printed_without_holes_is_explained(mp_reading):
+    from eisen.geometry import mass_kg, part_contours
+    d = copy.deepcopy(mp_reading)
+    for c in d["cutouts"][:4]:
+        c["d"] = 14.0  # holes big enough to matter to the mass
+    outline, cuts, _ = part_contours(as_part(d))
+    plain = mass_kg(as_part(d), outline, [c for c in cuts if c.kind != "circle"])[0]
+    d["part"]["declared_mass_kg"] = round(plain, 3)
+    d["part"]["evidence"].pop("declared_mass_kg")
+    msg = next(i.message for i in check_part(as_part(d)).issues if i.code == "MASS_MISMATCH")
+    assert "Without the round holes" in msg
