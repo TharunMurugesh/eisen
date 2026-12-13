@@ -4,11 +4,12 @@ Eisen turns sheet metal drawings (PDF, or images such as scans and screenshots) 
 AutoCAD and nesting software can import directly. Between the drawing and the DXF sits a JSON part
 description (the MDF format), in which every value records where it came from.
 
-For now Claude does the reading, through an MCP server. Eisen supplies the tools Claude reads with,
-and then checks the reading against the drawing before it writes anything:
+An LLM does the reading, through an MCP server: Claude, another hosted model, or a local model on
+your own machine. Eisen supplies the tools the model reads with, and then checks the reading against
+the drawing before it writes anything:
 
 ```
-drawing ──► Claude reads it with Eisen's tools ──► part JSON ──► checks ──► DXF + report
+drawing ──► an LLM reads it with Eisen's tools ──► part JSON ──► checks ──► DXF + report
               (text with ids, exact geometry,                     │
                zoomed images)                                     └─ blocking problem: no DXF
 ```
@@ -17,28 +18,299 @@ A person approves each part before it is cut. The report lists what they need to
 
 ## Install
 
-Eisen needs Python 3.12 and [uv](https://docs.astral.sh/uv/).
+Eisen needs Python 3.12 and [uv](https://docs.astral.sh/uv/). uv installs Python itself if needed.
 
 ```sh
+# 1. uv (once per machine)
+curl -LsSf https://astral.sh/uv/install.sh | sh                                   # Linux, macOS, WSL
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" # Windows
+
+# 2. Eisen: in the folder that holds this README
 uv sync                 # create .venv and install Eisen with its dependencies
-uv run pytest           # run the tests
+uv run pytest           # optional: run the tests
+
+# 3. Check that it runs, without any model
+uv run eisen open samples/mounting_plate.pdf --out out/
 ```
 
-## Use it with Claude Code
+Eisen now has three commands: `eisen` (command line), `eisen-mcp` (the tool server for models) and
+`eisen-agent` (connects models that have no MCP client). The paths below use `/path/to/eisen` for
+this folder; replace it with yours.
+
+## Choose a setup
+
+| You want to use | Setup | Drawings leave the machine? |
+|---|---|---|
+| Claude in the terminal or VS Code | [Claude Code](#claude-code) | Yes, to Anthropic |
+| Claude as a desktop app | [Claude Desktop](#claude-desktop) | Yes, to Anthropic |
+| The model in Cursor, VS Code Copilot, Gemini CLI or Codex CLI | [Other MCP apps](#cursor-vs-code-gemini-cli-codex-cli) | Yes, to that app's provider |
+| A local model in a desktop app | [LM Studio](#lm-studio) | No |
+| A local model in a chat web page | [Open WebUI](#open-webui) | Not with a local model |
+| A local model from the terminal | [Ollama](#ollama), [llama.cpp](#llamacpp), [vLLM](#vllm) with `eisen-agent` | No |
+| A hosted API with a key (OpenAI, OpenRouter, Gemini, …) | [Hosted APIs](#hosted-apis-openai-openrouter-gemini) with `eisen-agent` | Yes, to that provider |
+
+Whatever the setup, the model must support **tool calls**, and to read drawings it should also
+accept **images**. A model without images can work only from the text layer and the vector
+geometry of a PDF; it can't read scans. See [Choosing a model](#choosing-a-model).
+
+Then ask, in any of them: "Read samples/mounting_plate.pdf and export it to DXF." The server gives
+the model the workflow as instructions. MCP apps that show prompts also offer `read_drawing`.
+
+## MCP apps
+
+These apps run the model and start Eisen's server themselves. You add the server once in their
+settings.
+
+> **Desktop apps don't see your shell's PATH.** If an app says it can't find `uv`, use the full path
+> that `which uv` (or `where uv` on Windows) prints, for example `/home/you/.local/bin/uv`, as the
+> command.
+
+### Claude Code
 
 The repository's `.mcp.json` registers the server as `eisen`. Open this folder in Claude Code and
-approve the server when asked; `/mcp` shows whether it is connected. To use it from other folders as well:
+approve the server when asked. `/mcp` shows whether it is connected. To use it from every folder:
 
 ```sh
 claude mcp add --scope user eisen -- uv run --quiet --directory /path/to/eisen eisen-mcp
 ```
 
-Then ask, for example, "Read samples/mounting_plate.pdf and export it to DXF." The server sends
-Claude a workflow with its instructions, and the `read_drawing` prompt starts the same workflow.
+### Claude Desktop
 
-**Drawings leave the machine.** When Claude reads a drawing, its text and images go to Anthropic.
-This conflicts with NFR-9 in [docs/01-requirements-specification.md](docs/01-requirements-specification.md)
-("no external AI at runtime"). Use it only with drawings you are allowed to share.
+Open *Settings → Developer → Edit Config*, which opens `claude_desktop_config.json`
+(macOS: `~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`), and add:
+
+```json
+{
+  "mcpServers": {
+    "eisen": {
+      "command": "uv",
+      "args": ["run", "--quiet", "--directory", "/path/to/eisen", "eisen-mcp"]
+    }
+  }
+}
+```
+
+Restart Claude Desktop. Eisen's tools appear under the tools button in a new chat. If Eisen lives
+in WSL, see [Windows with Eisen in WSL](#windows-with-eisen-in-wsl).
+
+### Cursor, VS Code, Gemini CLI, Codex CLI
+
+They take the same command and arguments in their own files:
+
+| App | File | Format |
+|---|---|---|
+| Cursor | `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project) | The `mcpServers` block above |
+| Gemini CLI | `~/.gemini/settings.json` | The `mcpServers` block above |
+| VS Code (Copilot, agent mode) | `.vscode/mcp.json` | Key `servers` instead of `mcpServers`, plus `"type": "stdio"` |
+| Codex CLI | `~/.codex/config.toml` | TOML, below |
+
+```json
+{
+  "servers": {
+    "eisen": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--quiet", "--directory", "/path/to/eisen", "eisen-mcp"]
+    }
+  }
+}
+```
+
+```toml
+[mcp_servers.eisen]
+command = "uv"
+args = ["run", "--quiet", "--directory", "/path/to/eisen", "eisen-mcp"]
+```
+
+The first start can take a while if `uv sync` hasn't run yet. Run it first so the app doesn't time out.
+
+### LM Studio
+
+LM Studio runs local models and is an MCP client itself, so it is the simplest way to use a local
+model with a window to chat in.
+
+1. Install [LM Studio](https://lmstudio.ai) and download a model that supports tool use and vision
+   (LM Studio marks both on the model card).
+2. In the chat view's right-hand sidebar, open *Program → Install → Edit mcp.json* and add the
+   `mcpServers` block from [Claude Desktop](#claude-desktop).
+3. Load the model with a context length of 32k tokens or more, and turn on the `eisen` tools in the chat.
+
+LM Studio asks before each tool call unless you allow the tool permanently.
+
+### Open WebUI
+
+Open WebUI connects to MCP servers by URL, so start Eisen's server over HTTP:
+
+```sh
+uv run eisen-mcp --http                       # serves http://127.0.0.1:8765/mcp
+uv run eisen-mcp --http --host 0.0.0.0        # if Open WebUI runs in Docker or on another machine
+```
+
+In Open WebUI, open *Admin Settings → External Tools*, add a server of type *MCP (Streamable
+HTTP)*, and enter the URL: `http://127.0.0.1:8765/mcp`, or `http://host.docker.internal:8765/mcp`
+from a Docker container. Then enable the tool in a chat with a model that supports tool calls.
+
+Bound to `127.0.0.1`, the server only accepts requests addressed to localhost, so a container needs
+`--host 0.0.0.0`. The server has **no authentication**: on `0.0.0.0` anyone who can reach the port
+can read and write files with your account. Use it only on a trusted network.
+
+Whether Open WebUI passes the tools' images on to the model depends on its version. If the model
+says it can't see the drawing, use LM Studio or `eisen-agent` instead.
+
+## Models without an MCP app: `eisen-agent`
+
+Local model servers (Ollama, llama.cpp, vLLM) and hosted APIs offer the OpenAI chat-completions
+API but no MCP client. `eisen-agent` is that client. It offers Eisen's tools to the model, runs the
+calls the model makes, sends back the results and images, and prints the model's answer. Then you
+can reply, for example with the material or thickness when the drawing doesn't print them. Type
+`exit` or press Ctrl-D to stop.
+
+```sh
+uv run eisen-agent --base-url <endpoint>/v1 --model <name> "Read samples/mounting_plate.pdf and export it to DXF"
+```
+
+| Option | Default | Use |
+|---|---|---|
+| `--base-url` | `$EISEN_LLM_BASE_URL`, else `http://localhost:11434/v1` (Ollama) | The endpoint, up to `/v1` |
+| `--model` | `$EISEN_LLM_MODEL` | The model name as the server knows it |
+| `--api-key` | `$EISEN_LLM_API_KEY`, else `$OPENAI_API_KEY` | Hosted APIs; local servers need none |
+| `--no-images` | off | For models without vision |
+| `--keep-images` | 3 | Images kept in the conversation; older ones are replaced by a note |
+| `--inline-refs` | off | For servers that reject the tool schemas (an error about `$ref` or `$defs`) |
+| `--max-steps` | 80 | Model turns per message before it stops |
+| `--mcp-url` | in-process | Use a running `eisen-mcp --http` server instead |
+| `--once` | off | Answer the first message and exit, for scripts |
+| `--temperature` | 0 | Sampling temperature |
+
+Each tool call is printed to stderr, so you can follow what the model does.
+
+Eisen's tool definitions take about 10,000 tokens, and each image a few thousand more. **Give the
+model a context window of 32k tokens or more**, or it will lose the start of the conversation.
+
+### Ollama
+
+```sh
+# install from https://ollama.com, then:
+ollama pull qwen3-vl:8b                         # or any model tagged "tools" and "vision"
+OLLAMA_CONTEXT_LENGTH=32768 ollama serve        # skip if Ollama already runs as a service; set the variable there
+uv run eisen-agent --model qwen3-vl:8b "Read samples/mounting_plate.pdf and export it to DXF"
+```
+
+Ollama's default context is much smaller than Eisen needs, and its OpenAI-compatible endpoint
+can't change it per request, so set `OLLAMA_CONTEXT_LENGTH` for the server. On Linux, where Ollama
+runs as a systemd service, add it with `sudo systemctl edit ollama` (`Environment="OLLAMA_CONTEXT_LENGTH=32768"`),
+then restart the service.
+
+### llama.cpp
+
+```sh
+llama-server -m model.gguf --mmproj mmproj.gguf --jinja -c 32768 --port 8080
+uv run eisen-agent --base-url http://localhost:8080/v1 --model local "..."
+```
+
+`--jinja` turns on tool calls and `--mmproj` loads the vision part of the model. llama-server
+serves one model, so any `--model` name works.
+
+### vLLM
+
+For a GPU server that the whole shop can use:
+
+```sh
+vllm serve Qwen/Qwen3-VL-8B-Instruct --enable-auto-tool-choice --tool-call-parser hermes --max-model-len 32768
+uv run eisen-agent --base-url http://gpu-server:8000/v1 --model Qwen/Qwen3-VL-8B-Instruct "..."
+```
+
+The tool-call parser depends on the model family; vLLM's documentation lists which one to use.
+
+### LM Studio's server
+
+LM Studio also serves the OpenAI API (*Developer → Start server*), if you prefer the terminal:
+
+```sh
+uv run eisen-agent --base-url http://localhost:1234/v1 --model <model id from LM Studio> "..."
+```
+
+### Hosted APIs (OpenAI, OpenRouter, Gemini)
+
+```sh
+export EISEN_LLM_API_KEY=...                    # never put the key in a file in this repository
+uv run eisen-agent --base-url https://api.openai.com/v1 --model <model> "..."
+uv run eisen-agent --base-url https://openrouter.ai/api/v1 --model <provider/model> "..."
+uv run eisen-agent --base-url https://generativelanguage.googleapis.com/v1beta/openai --model <gemini model> "..."
+```
+
+Any other provider with an OpenAI-compatible endpoint works the same way. If it rejects the tool
+definitions, add `--inline-refs`.
+
+To avoid typing the options each time, set them once:
+
+```sh
+export EISEN_LLM_BASE_URL=http://localhost:11434/v1 EISEN_LLM_MODEL=qwen3-vl:8b
+uv run eisen-agent
+```
+
+## Windows with Eisen in WSL
+
+A Windows app (Claude Desktop, LM Studio, Cursor) can start the server inside WSL:
+
+```json
+{
+  "mcpServers": {
+    "eisen": {
+      "command": "wsl.exe",
+      "args": ["bash", "-lc", "uv run --quiet --directory /home/you/eisen eisen-mcp"]
+    }
+  }
+}
+```
+
+`bash -lc` loads your login shell, so WSL finds `uv`. The model then sees WSL paths: a drawing in
+`C:\Drawings` is `/mnt/c/Drawings`. Ollama or LM Studio running on Windows is reachable from WSL
+at the Windows host's address, or at `localhost` with WSL's mirrored networking.
+
+## Choosing a model
+
+- **Tool calls are required.** Without them the model can't use Eisen. In Ollama, look for the
+  *tools* tag; in LM Studio, the tool-use badge.
+- **Vision is needed for drawings.** The overview, zoomed regions and the overlay are images.
+  Without vision (`--no-images`), the model works from the PDF's text and vector geometry only.
+- **Bigger reads better.** Hosted frontier models read complex drawings reliably. Small local
+  models (4–8B) misread more often and sometimes loop. The checks catch values that don't match the
+  printed text or the drawn lines, so a weak model gives more blocked parts, not more wrong DXFs. A
+  missed hole is caught on vector PDFs, but on images only through callout counts.
+- **Memory.** On a 6 GB GPU, models up to about 4B fit at 4-bit; 7–8B models partly run on the CPU
+  and are slower. A larger GPU on the network, served with vLLM or Ollama, can serve every operator.
+- **Measure before production.** Run your own drawings through each model you consider, and compare
+  the DXFs with approved ones (docs/03, Evaluation).
+
+## Where drawings go
+
+| Setup | What leaves the machine |
+|---|---|
+| Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI, Codex CLI | The drawing's text and rendered images go to the app's model provider |
+| `eisen-agent` with a hosted API | The same, to that provider |
+| LM Studio, Ollama, llama.cpp, vLLM on your machine or network | Nothing |
+| Open WebUI | Depends on the model you pick in it |
+
+NFR-9 in [docs/01-requirements-specification.md](docs/01-requirements-specification.md) makes this
+an installation choice. Use hosted models only for drawings the customer allows to be shared.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| The app can't start the server, or "uv: not found" | Use the full path to `uv` as the command; run `uv sync` once in this folder first |
+| The server starts but no tools appear | Restart the app after editing its settings; check its MCP log (Claude Code: `/mcp`) |
+| `eisen-agent`: connection refused | The model server isn't running, or `--base-url` is wrong; it must end in `/v1` |
+| The model answers without calling any tool | It doesn't support tool calls, or the server needs tool calls turned on (llama.cpp: `--jinja`; vLLM: `--enable-auto-tool-choice`) |
+| The model forgets the drawing or the instructions | The context window is too small; set 32k or more (Ollama: `OLLAMA_CONTEXT_LENGTH`) |
+| An error about `$ref` or `$defs` | Add `--inline-refs` |
+| The model says it can't see images | Pick a vision model; in llama.cpp load `--mmproj`; or use `--no-images` with vector PDFs |
+| "stopped after 80 model turns" | The model looped; try a larger model, or raise `--max-steps` |
+| Open WebUI can't reach the server | Start it with `--host 0.0.0.0` when Open WebUI runs in Docker, and use `host.docker.internal` |
+| Tool calls fail on a path | Paths are on the machine where the server runs (in WSL: `/mnt/c/...` for Windows files) |
+
+`uv run python scripts/mcp_call.py --list` checks the server alone, through a real MCP connection.
 
 ## The workflow
 
@@ -47,7 +319,7 @@ This conflicts with NFR-9 in [docs/01-requirements-specification.md](docs/01-req
 | 1 | `list_drawings` | Lists the drawings in a folder, for a batch. |
 | 2 | `open_drawing` | Page sizes, line widths, unit and scale hints, and an overview image with a grid. |
 | 3 | `get_text`, `get_geometry`, `view_region` | Text items with ids, exact drawn lines, arcs and circles (in sheet mm), and zoomed images. |
-| 4 | | Claude writes the part JSON. Each value cites a text id (`printed`), a calculation from printed values (`derived`), a stated rule (`assumed`) or a measurement (`scaled`). |
+| 4 | | The model writes the part JSON. Each value cites a text id (`printed`), a calculation from printed values (`derived`), a stated rule (`assumed`) or a measurement (`scaled`). |
 | 5 | `check_part` | Runs every check and returns blocking problems, items to review and information. |
 | 6 | `overlay_part` | Draws the reading in red over the drawing. |
 | 7 | `export_dxf` | Writes the DXF, a copy of the part JSON and the approval report. It refuses while anything blocks. |
@@ -95,7 +367,7 @@ the nester) and `profile="circles-as-polylines"` for nesters that do not accept 
 
 ## Command line
 
-The same functions work without Claude, for scripting and testing:
+The same functions work without a model, for scripting and testing:
 
 ```sh
 uv run eisen open samples/mounting_plate.pdf --out out/
@@ -106,16 +378,22 @@ uv run eisen job out/*.mdf.json --out out/job.csv
 uv run eisen samples samples/          # regenerate the sample drawings
 ```
 
-`scripts/mcp_call.py` calls any tool through a real MCP connection, the way Claude does.
+`scripts/mcp_call.py` calls any tool through a real MCP connection, the way an MCP client does.
 
 ## Limitations
 
 - **Flat parts only.** Bends, flanges and unfolding are not handled.
 - **Supported cutouts:** circles, slots, rectangles with corner radii, and closed profiles of lines
   and arcs. A profile outline carries a single source for all of its geometry.
-- **No OCR.** On images and scans, Claude reads the printed values by eye and the check can't
+- **No OCR.** On images and scans, the model reads the printed values by eye and the check can't
   confirm them against a text layer. The report says so, and a person must confirm them.
 - **Images have no coverage check.** A hole drawn on an image but missing from the reading shows
   up only through the callout count (`4×` with three holes) and the overlay.
 - **Tested on generated drawings and one screenshot.** Real scans, with skew, noise and printer
   distortion, have not been tested yet.
+
+## Documents
+
+- [docs/01-requirements-specification.md](docs/01-requirements-specification.md): requirements with their status, the DXF specification, constraints
+- [docs/02-architecture-and-workflow.md](docs/02-architecture-and-workflow.md): architecture, workflows, data, deployment per model setup
+- [docs/03-system-design.md](docs/03-system-design.md): design of each stage, reader options, evaluation, risks, roadmap
