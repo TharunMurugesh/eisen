@@ -155,6 +155,50 @@ class Page:
                 return step
         return None
 
+    @cached_property
+    def text_strokes(self) -> set[str]:
+        """Ids of lines that are strokes of text drawn as lines (exploded or SHX text): small clusters of
+        short lines joined end to end, apart from the drawing's geometry."""
+        short = [ln for ln in self.lines if ln.length() < 4.0]
+        if len(short) < 50:
+            return set()
+        parent = list(range(len(short)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        first: dict = {}
+        for i, ln in enumerate(short):
+            for p in ((ln.x1, ln.y1), (ln.x2, ln.y2)):
+                k = (round(p[0], 3), round(p[1], 3))
+                if k in first:
+                    parent[find(i)] = find(first[k])
+                else:
+                    first[k] = i
+        groups: dict = {}
+        for i in range(len(short)):
+            groups.setdefault(find(i), []).append(short[i])
+        # a short edge of the part meets the long lines of its outline; glyph strokes meet nothing
+        long_ends = {(round(p[0], 3), round(p[1], 3)) for ln in self.lines if ln.length() >= 4.0
+                     for p in ((ln.x1, ln.y1), (ln.x2, ln.y2))}
+        out = set()
+        for g in groups.values():
+            if any((round(p[0], 3), round(p[1], 3)) in long_ends for ln in g for p in ((ln.x1, ln.y1), (ln.x2, ln.y2))):
+                continue
+            xs = [v for ln in g for v in (ln.x1, ln.x2)]
+            ys = [v for ln in g for v in (ln.y1, ln.y2)]
+            if math.hypot(max(xs) - min(xs), max(ys) - min(ys)) <= 8.0:
+                out.update(ln.id for ln in g)
+        return out
+
+    @property
+    def stroked_text(self) -> bool:
+        """The text (dimensions included) is drawn as line strokes: there is no text layer to check printed values against."""
+        return len(self.text_strokes) >= 200
+
     def text_by_id(self, tid: str) -> Text | None:
         for t in self.texts:
             if t.id == tid:
@@ -338,6 +382,7 @@ class _Recorder(PDFLayoutAnalyzer):
                         prim.id = f"p{number}:K{n_curve}"
                         page.curves.append(prim)
         page.texts = _group_text(self.chars, number, S)
+        _loops_to_circles(page)
         return page
 
 
@@ -492,6 +537,59 @@ def _merge_collinear(prims):
                     continue
         out.append(p)
     return out
+
+
+def _key(p) -> tuple[float, float]:
+    return (round(p[0], 3), round(p[1], 3))
+
+
+def _loops_to_circles(page: Page):
+    """Holes some exporters write as many separate short lines, not one closed path: chain lines that
+    meet end to end into closed loops and turn the round ones into circles. The radius may vary by two
+    steps of the page's coordinate grid, since each vertex is rounded to it."""
+    lines = page.lines
+    if len(lines) < 8:
+        return
+    at: dict = {}
+    for i, ln in enumerate(lines):
+        if ln.length() < 5.0:
+            at.setdefault(_key((ln.x1, ln.y1)), []).append(i)
+            at.setdefault(_key((ln.x2, ln.y2)), []).append(i)
+    grid = page.coordinate_grid or 0.0
+    used: set[int] = set()
+    circles = []
+    for i0 in {i for ids in at.values() for i in ids}:
+        if i0 in used:
+            continue
+        chain, verts = [i0], [_key((lines[i0].x1, lines[i0].y1))]
+        cur, node = i0, _key((lines[i0].x2, lines[i0].y2))
+        while node != verts[0] and len(chain) <= 400:
+            nxt = [j for j in at.get(node, []) if j != cur]
+            if len(at.get(node, [])) != 2 or not nxt or nxt[0] in used:
+                break
+            cur = nxt[0]
+            verts.append(node)
+            chain.append(cur)
+            ln = lines[cur]
+            a, b = _key((ln.x1, ln.y1)), _key((ln.x2, ln.y2))
+            node = b if a == node else a
+        if node != verts[0] or len(chain) < 8 or len({round(lines[j].style.width, 4) for j in chain}) != 1:
+            continue
+        arr = np.array(verts)
+        c = arr.mean(axis=0)
+        r = np.hypot(arr[:, 0] - c[0], arr[:, 1] - c[1])
+        seg = np.array([lines[j].length() for j in chain])
+        if r.mean() <= 0 or r.max() - r.min() > max(0.005 * r.mean(), 2 * grid) or seg.max() > 1.6 * seg.min():
+            continue
+        used.update(chain)
+        circles.append(Arc("", float(c[0]), float(c[1]), float(r.mean()), 0.0, 360.0, lines[i0].style, approx=True))
+    if not circles:
+        return
+    page.lines = [ln for i, ln in enumerate(lines) if i not in used]
+    n = len(page.arcs)
+    for k, arc in enumerate(sorted(circles, key=lambda a: (round(a.cx, 3), round(a.cy, 3)))):
+        arc.id = f"p{page.number}:A{n + k + 1}"
+        page.arcs.append(arc)
 
 
 # ---- text grouping --------------------------------------------------------------------------------

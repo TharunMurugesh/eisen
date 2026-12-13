@@ -241,9 +241,10 @@ def vector_crosscheck(part: Part, outline: Contour, cuts: list[Contour], page: P
     ox0, oy0, ox1, oy1 = outline.bbox()
     centres.append(((ox0 + ox1) / 2, (oy0 + oy1) / 2))
     centres = to_sheet(np.array(centres, dtype=float))
+    strokes = page.text_strokes
     flagged = []
     for i, (p, g) in enumerate(zip(prims, geoms)):
-        if i in short or not g.intersects(poly):
+        if i in short or p.id in strokes or not g.intersects(poly):
             continue
         if use_width and p.style.width < 0.7 * outline_width:
             continue

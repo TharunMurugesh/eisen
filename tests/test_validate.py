@@ -321,3 +321,12 @@ def test_hand_measured_placement_is_fitted(drawings, mp_reading):
     assert "PLACEMENT_REFINED" in codes(r, "info")
     fitted = r.summary["crosscheck"]["placement_fit"]["fitted_view"]
     assert fitted["origin"] == pytest.approx([45.0, 70.0], abs=0.03)
+
+
+def test_repeated_issues_are_grouped():
+    from eisen.validate import Issue, Report
+    r = Report([Issue("review", "X", f"f{k}: m", [f"f{k}"]) for k in range(5)] + [Issue("review", "Y", "y", [])], {})
+    issues = r.as_dict(group_over=3)["issues"]
+    assert [i["code"] for i in issues] == ["X", "Y"]
+    assert issues[0]["count"] == 5 and issues[0]["refs"] == [f"f{k}" for k in range(5)]
+    assert len(r.as_dict()["issues"]) == 6

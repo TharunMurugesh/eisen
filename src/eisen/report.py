@@ -36,7 +36,7 @@ def _evidence_cell(ev) -> tuple[str, str]:
 
 def part_report_md(part: Part, report: Report, dxf: dict | None = None, dxf_name: str | None = None) -> str:
     p = part.part
-    d = report.as_dict()
+    d = report.as_dict(group_over=3)
     c = d["counts"]
     title = f"{p.id or 'Unnamed part'}" + (f" rev {p.revision}" if p.revision else "") + (f": {p.name}" if p.name else "")
     lines = [f"# {title}", "", "| | |", "|---|---|"]

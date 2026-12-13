@@ -47,14 +47,34 @@ class Report:
             c[i.severity] += 1
         return c
 
-    def as_dict(self) -> dict:
+    def as_dict(self, group_over: int | None = None) -> dict:
+        """group_over: report a code that occurs more than this many times (at one severity) once, with
+        its count, every feature it names, and its first message as the example."""
         order = {"block": 0, "review": 1, "info": 2}
-        return {
-            "ok_to_export": self.ok_to_export,
-            "counts": self.counts(),
-            "issues": [asdict(i) for i in sorted(self.issues, key=lambda i: order[i.severity])],
-            "summary": self.summary,
-        }
+        issues = [asdict(i) for i in sorted(self.issues, key=lambda i: order[i.severity])]
+        if group_over is not None:
+            issues = group_issues(issues, group_over)
+        return {"ok_to_export": self.ok_to_export, "counts": self.counts(), "issues": issues, "summary": self.summary}
+
+
+def group_issues(issues: list[dict], over: int) -> list[dict]:
+    n: dict = {}
+    for i in issues:
+        n[(i["severity"], i["code"])] = n.get((i["severity"], i["code"]), 0) + 1
+    out, seen = [], {}
+    for i in issues:
+        key = (i["severity"], i["code"])
+        if n[key] <= over:
+            out.append(i)
+        elif key in seen:
+            g = seen[key]
+            g["refs"] += [r for r in i["refs"] if r not in g["refs"]]
+        else:
+            g = dict(i, count=n[key], refs=list(i["refs"]),
+                     message=f"{n[key]}× {i['code']}, for example: {i['message']}")
+            seen[key] = g
+            out.append(g)
+    return out
 
 
 # ---- arithmetic in evidence --------------------------------------------------------------------
@@ -145,6 +165,9 @@ class _EvidenceChecker:
         self.part = part
         self.page = page
         self.has_text = bool(page and page.texts)
+        # text drawn as line strokes: the text layer, if any, holds only part of what is printed
+        self.stroked = bool(page and page.stroked_text)
+        self.unchecked_calcs = 0
         self.issues: list[Issue] = []
         self.unverifiable = 0
         self.page_numbers: set[float] = set()
@@ -172,9 +195,12 @@ class _EvidenceChecker:
             return [ev.text], None
         want = normalize_text(ev.text).lower()
         hits = [t.text for t in self.page.texts if normalize_text(t.text).lower() == want]
-        if not hits and len(want) >= 2:
+        if not hits and len(want) >= 2 and not self.stroked:
             rx = _within_text(want)
             hits = [t.text for t in self.page.texts if rx.search(normalize_text(t.text).lower())]
+        if not hits and self.stroked:
+            self.unverifiable += 1  # most likely drawn as strokes, not missing
+            return [ev.text], None
         if not hits:
             return [ev.text], f"the text '{ev.text}' is not on page {self.page.number}"
         return hits, None
@@ -243,7 +269,9 @@ class _EvidenceChecker:
             return
         if not _close(float(value), result):
             self.issues.append(Issue("block", "DERIVED_MISMATCH", f"{label} = {float(value):g} but its calc '{calc}' gives {result:g}.", [owner]))
-        if self.has_text:
+        if self.has_text and self.stroked:
+            self.unchecked_calcs += 1
+        elif self.has_text:
             missing = [v for v in literals if not (v <= 4 and float(v).is_integer()) and v != 0.5 and round(v, 9) not in self.page_numbers]
             if missing:
                 self.issues.append(Issue("review", "CALC_NUMBER_NOT_PRINTED",
@@ -255,7 +283,14 @@ class _EvidenceChecker:
             if r and r.count and r.count != len(owners):
                 self.issues.append(Issue("review", "COUNT_MISMATCH",
                                          f"The callout '{tkey}' says {r.count} holes but {len(owners)} feature(s) cite it: {', '.join(owners)}.", owners))
-        if self.unverifiable:
+        if self.stroked and (self.unverifiable or self.unchecked_calcs):
+            what = [f"{self.unverifiable} printed value(s)"] if self.unverifiable else []
+            what += [f"the numbers in {self.unchecked_calcs} calculation(s)"] if self.unchecked_calcs else []
+            self.issues.append(Issue("review", "TEXT_NOT_VERIFIABLE",
+                                     f"{' and '.join(what)} could not be checked against the text: this drawing's dimensions are "
+                                     "drawn as line strokes, not text. The drawn geometry was still compared with the reading. "
+                                     "A person should confirm the printed values.", []))
+        elif self.unverifiable:
             self.issues.append(Issue("info", "TEXT_NOT_VERIFIABLE",
                                      f"{self.unverifiable} printed value(s) could not be checked: the drawing has no text layer "
                                      "(an image, a scan, or text drawn as lines). A person should confirm them.", []))

@@ -163,6 +163,10 @@ def open_drawing(path: str) -> list:
             })
             if pg.undecoded_chars:
                 info["undecoded_chars"] = pg.undecoded_chars
+            if pg.stroked_text:
+                info["text_drawn_as_strokes"] = True
+            if pg.coordinate_grid:
+                info["coordinate_grid_mm"] = round(pg.coordinate_grid, 5)
         pages.append(info)
         all_texts += [t.text for t in pg.texts]
     notes = []
@@ -173,6 +177,11 @@ def open_drawing(path: str) -> list:
         p1 = sheet.pages[0]
         if not p1.texts and p1.has_vectors:
             notes.append("No text layer: the text is drawn as lines (for example SHX fonts). Read it visually and give printed evidence as text.")
+        elif p1.stroked_text:
+            notes.append(f"Dimensions are drawn as line strokes ({len(p1.text_strokes)} strokes), not text: the text layer holds only "
+                         f"{len(p1.texts)} item(s), such as the title block. Cite those by text_id; read the dimensions visually with "
+                         "view_region and give them as printed evidence with text. They can't be checked against a text layer, which "
+                         "the check reports once; the drawn geometry still checks them.")
         if not p1.has_vectors and p1.images:
             notes.append("Scanned page: an embedded image, no vectors. Read visually; the check compares the reading with the ink.")
     if len(sheet.pages) > 1:
@@ -210,6 +219,9 @@ def get_text(path: str, page: int = 1, x0: float | None = None, y0: float | None
     head = {"page": page, "units": pg.units, "total_on_page": len(pg.texts), "returned": min(len(items), limit)}
     if sheet.kind == "image" or not pg.texts:
         head["note"] = "No text layer here. Read the text visually with view_region and give printed evidence as text."
+    elif pg.stroked_text:
+        head["note"] = ("Most text here, the dimensions included, is drawn as line strokes and is not in this list. Read it visually "
+                        "with view_region and give printed evidence as text.")
     lines = [json.dumps(head)]
     for t in items[:limit]:
         lines.append(json.dumps({"id": t.id, "text": t.text, "x": _r(t.x, 2), "y": _r(t.y, 2), "angle": t.angle, "size": _r(t.size, 2)},
@@ -271,7 +283,7 @@ def check_part(part: Part) -> str:
     mass against the printed mass, and the part against the drawn geometry (or ink, for images). Severity: block stops export,
     review goes to the person approving, info is context."""
     report = run_checks(part)
-    d = report.as_dict()
+    d = report.as_dict(group_over=3)
     return json.dumps(d, indent=1, ensure_ascii=False)
 
 
@@ -326,7 +338,7 @@ def export_dxf(part: Part, out_dir: str | None = None, profile: str = "default")
     if profile not in PROFILES:
         raise ValueError(f"Unknown profile '{profile}'. Choose one of: {', '.join(PROFILES)}")
     report = run_checks(part)
-    d = report.as_dict()
+    d = report.as_dict(group_over=3)
     if not report.ok_to_export:
         return json.dumps({"exported": False, "reason": "blocking issues", "blocking": [i for i in d["issues"] if i["severity"] == "block"]},
                           indent=1, ensure_ascii=False)

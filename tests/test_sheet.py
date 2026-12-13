@@ -102,3 +102,41 @@ def test_unsupported_and_missing(tmp_path):
     bad.write_text("x")
     with pytest.raises(ValueError):
         load_sheet(bad)
+
+
+def _seg_page(lines):
+    from eisen.sheet import Line, Page, Style
+    st = Style(0.18, False, True, False)
+    pg = Page(1, 420, 297, "mm")
+    pg.lines = [Line(f"p1:L{i + 1}", *c, st) for i, c in enumerate(lines)]
+    return pg
+
+
+def test_hole_written_as_separate_lines_is_a_circle():
+    import math
+    from eisen.sheet import _loops_to_circles
+    g = 25.4 / 600  # vertices rounded to a 600 dpi grid, as in plotter-style exports
+    q = lambda v: round(v / g) * g  # noqa: E731
+    pts = [(q(60 + 0.8 * math.cos(2 * math.pi * k / 16)), q(260 + 0.8 * math.sin(2 * math.pi * k / 16))) for k in range(16)]
+    segs = [(*pts[k], *pts[(k + 1) % 16]) for k in range(16)]
+    # an outline far away, on the same grid, so the grid is found
+    segs += [(q(10 + 7 * k), q(10), q(10 + 7 * k + 5), q(10)) for k in range(20)]
+    pg = _seg_page(segs)
+    _loops_to_circles(pg)
+    circles = [a for a in pg.arcs if a.is_circle]
+    assert len(circles) == 1 and circles[0].approx
+    assert circles[0].cx == pytest.approx(60, abs=0.03) and 2 * circles[0].r == pytest.approx(1.6, abs=0.05)
+    assert len(pg.lines) == 20
+
+
+def test_text_drawn_as_strokes_is_recognised():
+    # 80 glyphs of three strokes each, apart from a long outline
+    segs = []
+    for k in range(80):
+        x, y = 20 + 4 * (k % 20), 100 + 6 * (k // 20)
+        segs += [(x, y, x + 1, y + 2.5), (x + 1, y + 2.5, x + 2, y), (x + 0.5, y + 1.2, x + 1.5, y + 1.2)]
+    segs += [(10, 10, 200, 10), (200, 10, 200, 90), (200, 90, 10, 90), (10, 90, 10, 10), (10, 10, 10, 8)]
+    pg = _seg_page(segs)
+    assert pg.stroked_text
+    assert len(pg.text_strokes) == 240
+    assert "p1:L245" not in pg.text_strokes  # a short edge joined to the outline is geometry
