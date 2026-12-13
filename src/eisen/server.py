@@ -28,7 +28,8 @@ from .dxf import PROFILES, dxf_filename, write_dxf
 from .geometry import part_contours, to_sheet_fn
 from .report import part_report_md, write_job_csv
 from .schema import Part, PartInfo
-from .sheet import DRAWING_EXTENSIONS, Arc, Line, Render, load_sheet, render, sheet_format, width_histogram
+from . import hosted
+from .sheet import DRAWING_EXTENSIONS, Arc, Line, Render, load_sheet, render, resolve_path, sheet_format, show_path, width_histogram
 from .placement import find_view, scale_ratio_text
 from .units import mm_per_unit, scale_hints, unit_hints
 from .validate import check_part as run_checks
@@ -197,13 +198,13 @@ def _source_sheet(part: Part):
 @_tool(structured_output=False)
 def list_drawings(folder: str, recursive: bool = False) -> str:
     """List the drawings (PDF and images) in a folder, for batch work."""
-    root = Path(folder).expanduser().resolve()
+    root = resolve_path(folder)
     if not root.is_dir():
-        raise ValueError(f"Not a folder: {root}")
+        raise ValueError(f"Not a folder: {show_path(root)}")
     it = root.rglob("*") if recursive else root.iterdir()
     files = sorted(p for p in it if p.is_file() and p.suffix.lower() in DRAWING_EXTENSIONS)
-    out = [{"path": str(p), "kind": "pdf" if p.suffix.lower() == ".pdf" else "image", "bytes": p.stat().st_size} for p in files]
-    return json.dumps({"folder": str(root), "count": len(out), "drawings": out}, indent=1)
+    out = [{"path": show_path(p), "kind": "pdf" if p.suffix.lower() == ".pdf" else "image", "bytes": p.stat().st_size} for p in files]
+    return json.dumps({"folder": show_path(root), "count": len(out), "drawings": out}, indent=1)
 
 
 @_tool(structured_output=False)
@@ -248,7 +249,7 @@ def open_drawing(path: str) -> list:
     if len(sheet.pages) > 1:
         notes.append(f"{len(sheet.pages)} pages: usually one part per page. Use page= on the other tools.")
     summary = {
-        "file": str(sheet.path), "kind": sheet.kind, "sha256": sheet.sha256[:16], "pages": len(sheet.pages),
+        "file": show_path(sheet.path), "kind": sheet.kind, "sha256": sheet.sha256[:16], "pages": len(sheet.pages),
         "page_info": pages, "unit_hints": unit_hints(all_texts), "scale_hints": scale_hints(all_texts), "notes": notes,
     }
     rd = render(sheet, 1, max_px=1400)
@@ -410,11 +411,20 @@ def overlay_part(part: Part | None = None, part_ref: str | None = None, max_px: 
 
 def _default_out_dir(part: Part) -> Path:
     env = os.environ.get("EISEN_OUT_DIR")
-    if env:
+    if env and hosted.HOSTING is None:
         return Path(env).expanduser().resolve()
     if part.source and part.source.file:
-        return Path(part.source.file).expanduser().resolve().parent / "eisen_out"
+        return resolve_path(part.source.file).parent / "eisen_out"
+    if hosted.HOSTING is not None:
+        raise ValueError("Give part.source.file (the drawing in its workspace) or out_dir ('<workspace>/<folder>')")
     return Path.cwd() / "eisen_out"
+
+
+def _downloads(**files: Path) -> dict:
+    """On a hosted server, the links the user downloads the written files from."""
+    if hosted.HOSTING is None:
+        return {}
+    return {"downloads": {k: hosted.HOSTING.url(p) for k, p in files.items()}}
 
 
 def _with_item(part: Part, item: PartInfo) -> Part:
@@ -432,7 +442,7 @@ def _export_one(part: Part, report, out_dir: str | None, profile: str) -> dict:
     if not report.ok_to_export:
         return {"exported": False, "reason": "blocking issues", "blocking": [i for i in d["issues"] if i["severity"] == "block"]}
     outline, cuts = contours_for_export(part)
-    out = Path(out_dir).expanduser().resolve() if out_dir else _default_out_dir(part)
+    out = resolve_path(out_dir) if out_dir else _default_out_dir(part)
     fallback = Path(part.source.file).stem if part.source and part.source.file else "part"
     name = dxf_filename(part, fallback)
     if part.source and part.source.page > 1 and not part.part.id:
@@ -448,7 +458,8 @@ def _export_one(part: Part, report, out_dir: str | None, profile: str) -> dict:
                                                           "profile": profile, "summary": d["summary"]}, indent=1), encoding="utf-8")
     return {
         "exported": True,
-        "dxf": str(dxf_path), "mdf_json": str(mdf_path), "report": str(report_path),
+        "dxf": show_path(dxf_path), "mdf_json": show_path(mdf_path), "report": show_path(report_path),
+        **_downloads(dxf=dxf_path, mdf_json=mdf_path, report=report_path),
         "dxf_verified": verification["ok"],
         "failed_dxf_checks": [c for c in verification["checks"] if not c["ok"]],
         "to_review": [f"{i['code']}: {i['message']}" for i in d["issues"] if i["severity"] == "review"],
@@ -486,7 +497,9 @@ def export_dxf(part: Part | None = None, part_ref: str | None = None, out_dir: s
 def write_job_file(part_files: list[str], out_path: str) -> str:
     """Write the nesting job file (CSV: part, material, thickness, quantity, DXF) from exported .mdf.json files,
     and group the parts by material and thickness."""
-    return json.dumps(write_job_csv(part_files, out_path), indent=1, ensure_ascii=False)
+    result = write_job_csv(part_files, out_path)
+    result.update(_downloads(job=resolve_path(out_path)))
+    return json.dumps(result, indent=1, ensure_ascii=False)
 
 
 @server.prompt()
@@ -505,14 +518,53 @@ def quiet_logging():
         logging.getLogger(noisy).setLevel(logging.ERROR)
 
 
+def serve_hosted(data_dir: str | Path, public_url: str = "", keep_days: float = 7) -> hosted.Hosting:
+    """Make this server a hosted one: paths name files in upload workspaces under data_dir, the web pages for
+    uploading and downloading are added, and so are the new_workspace tool and its instructions."""
+    h = hosted.configure(data_dir, public_url, keep_days)
+    h.expire()
+    hosted.register(server)
+    if "new_workspace" not in {t.name for t in server._tool_manager.list_tools()}:
+        @_tool(structured_output=False)
+        def new_workspace() -> str:
+            """Start a workspace for the user's drawings and get its upload link. Give the user the link: they upload the
+            drawings there (from a computer or a phone), then list_drawings(workspace) gives their paths."""
+            hh = hosted.HOSTING
+            ws = hh.new_workspace()
+            return json.dumps({"workspace": ws, "upload_link": hh.page_url(ws),
+                               "next": "Send the user the upload link. When they say the drawings are there, call list_drawings with the workspace."})
+        server._lowlevel_server.instructions = INSTRUCTIONS + hosted.INSTRUCTIONS.format(url=h.public_url, days=h.keep_days)
+    return h
+
+
+def serve_local() -> None:
+    """Undo serve_hosted (the web routes stay, unused by stdio)."""
+    hosted.reset()
+    if "new_workspace" in {t.name for t in server._tool_manager.list_tools()}:
+        server.remove_tool("new_workspace")
+    server._lowlevel_server.instructions = INSTRUCTIONS
+
+
 def main(argv: list[str] | None = None):
     import argparse
     ap = argparse.ArgumentParser(prog="eisen-mcp", description="The eisen MCP server: stdio by default, or streamable HTTP.")
     ap.add_argument("--http", action="store_true", help="serve streamable HTTP at http://HOST:PORT/mcp instead of stdio")
     ap.add_argument("--host", default="127.0.0.1", help="HTTP address (default 127.0.0.1: this machine only)")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--data", default=os.environ.get("EISEN_DATA_DIR"),
+                    help="serve publicly: drawings are uploaded to workspaces in this folder, and tools can reach nothing else "
+                         "(also EISEN_DATA_DIR)")
+    ap.add_argument("--public-url", default=hosted.public_url_from_env(),
+                    help="the server's public address, for links (also EISEN_PUBLIC_URL; on Hugging Face, from SPACE_HOST)")
+    ap.add_argument("--keep-days", type=float, default=float(os.environ.get("EISEN_KEEP_DAYS", 7)),
+                    help="delete a workspace this many days after its last use (default 7)")
     a = ap.parse_args(argv)
     quiet_logging()
+    if a.data:
+        if not a.http:
+            ap.error("--data needs --http: a hosted server is reached over HTTP")
+        h = serve_hosted(a.data, a.public_url, a.keep_days)
+        print(f"eisen: hosted, workspaces in {h.data}, keeping them {h.keep_days:g} days after their last use", file=sys.stderr)
     if a.http:
         print(f"eisen MCP server at http://{a.host}:{a.port}/mcp", file=sys.stderr)
         server.run("streamable-http", host=a.host, port=a.port)

@@ -28,7 +28,7 @@ from .schema import (
     expand_cutouts,
     required_params,
 )
-from .sheet import Page, Sheet, load_sheet
+from .sheet import Page, Sheet, load_sheet, show_path
 from .units import Reading, convert, mm_per_unit, normalize_text, parse_dimension_text
 
 TAP_DRILL_MM = {2: 1.6, 2.5: 2.05, 3: 2.5, 4: 3.3, 5: 4.2, 6: 5.0, 8: 6.8, 10: 8.5, 12: 10.2, 14: 12.0, 16: 14.0, 20: 17.5}
@@ -522,7 +522,7 @@ def check_part(part: Part, sheet: Sheet | None = None, tol_mm: float = 0.05) -> 
             found, cstats = ink_crosscheck(part, outline, cuts, sheet, page.number, view, strict=strict)
             summary["crosscheck"] = cstats
             issues += [Issue(f.severity, f.code, f.message, f.refs) for f in found]
-        summary["drawing"] = {"file": str(sheet.path), "sha256": sheet.sha256, "page": page.number}
+        summary["drawing"] = {"file": show_path(sheet.path), "sha256": sheet.sha256, "page": page.number}
 
     report = Report(issues, summary)
     summary["counts"] = report.counts()

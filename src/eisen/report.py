@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from .schema import Part, evidence_features, required_params
+from .sheet import resolve_path, show_path
 from .validate import Report
 
 
@@ -114,8 +115,12 @@ def write_job_csv(part_files: list[str | Path], out_path: str | Path) -> dict:
     rows = []
     problems = []
     listed: set = set()
-    for f in part_files:
-        f = Path(f).expanduser().resolve()
+    for given in part_files:
+        try:
+            f = resolve_path(given)
+        except ValueError as e:
+            problems.append(f"{given}: {e}")
+            continue
         if f in listed:
             problems.append(f"{f.name}: listed more than once; included once")
             continue
@@ -148,7 +153,7 @@ def write_job_csv(part_files: list[str | Path], out_path: str | Path) -> dict:
         if len(files) > 1:
             problems.append(f"{pid}{' rev ' + rev if rev else ''} is in the job {len(files)} times ({', '.join(files)}); "
                             "a nester would cut it that many times over, so check the quantities")
-    out = Path(out_path).expanduser().resolve()
+    out = resolve_path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=JOB_COLUMNS)
@@ -158,4 +163,4 @@ def write_job_csv(part_files: list[str | Path], out_path: str | Path) -> dict:
     for r in rows:
         key = f"{r['material']} {r['thickness']}{r['units']}"
         groups.setdefault(key, []).append(r["part_id"])
-    return {"path": str(out), "rows": len(rows), "groups_by_material_and_thickness": groups, "problems": problems}
+    return {"path": show_path(out), "rows": len(rows), "groups_by_material_and_thickness": groups, "problems": problems}

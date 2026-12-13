@@ -32,6 +32,30 @@ from .units import MM_PER_PT
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 DRAWING_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
 
+
+class Paths:
+    """How a path a caller gives maps to a file, and how a file is shown back. Locally, any path on this machine.
+    A hosted server (see hosted.py) replaces both: paths name files in upload workspaces, and nothing outside them."""
+
+    @staticmethod
+    def resolve(path: str | Path) -> Path:
+        return Path(path).expanduser().resolve()
+
+    @staticmethod
+    def show(path: str | Path) -> str:
+        return str(path)
+
+
+PATHS = Paths()
+
+
+def resolve_path(path: str | Path) -> Path:
+    return PATHS.resolve(path)
+
+
+def show_path(path: str | Path) -> str:
+    return PATHS.show(path)
+
 _PDFIUM_LOCK = threading.Lock()  # PDFium is not thread-safe
 
 
@@ -222,9 +246,9 @@ class Sheet:
 # ---- loading ----------------------------------------------------------------------------------
 
 def load_sheet(path: str | Path) -> Sheet:
-    p = Path(path).expanduser().resolve()
+    p = resolve_path(path)
     if not p.exists():
-        raise FileNotFoundError(f"No such drawing: {p}")
+        raise FileNotFoundError(f"No such drawing: {show_path(p)}")
     st = p.stat()
     return _load_cached(str(p), st.st_mtime_ns, st.st_size)
 

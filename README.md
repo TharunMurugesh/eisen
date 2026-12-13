@@ -48,6 +48,7 @@ this folder; replace it with yours.
 | A local model in a chat web page | [Open WebUI](#open-webui) | Not with a local model |
 | A local model from the terminal | [Ollama](#ollama), [llama.cpp](#llamacpp), [vLLM](#vllm) with `eisen-agent` | No |
 | A hosted API with a key (OpenAI, OpenRouter, Gemini, …) | [Hosted APIs](#hosted-apis-openai-openrouter-gemini) with `eisen-agent` | Yes, to that provider |
+| Claude on the web or the phone, or one server for everyone | [A public server](#a-public-server) | Yes, to the server and the app's provider |
 
 Whatever the setup, the model must support **tool calls**, and to read drawings it should also
 accept **images**. A model without images can work only from the text layer and the vector
@@ -283,6 +284,28 @@ at the Windows host's address, or at `localhost` with WSL's mirrored networking.
 - **Measure before production.** Run your own drawings through each model you consider, and compare
   the DXFs with approved ones (docs/03, Evaluation).
 
+## A public server
+
+A server on the internet can't see the files on your computer or phone, and the files it writes stay
+with it. With `--data`, Eisen serves them through **workspaces** instead:
+
+```sh
+eisen-mcp --http --host 0.0.0.0 --port 7860 --data /srv/eisen --public-url https://eisen.example.com
+```
+
+- `https://…/mcp` is the MCP endpoint. Add it as a custom connector in Claude (Settings → Connectors),
+  and it works in Claude on the web, the desktop app and the phone app.
+- `https://…/` starts a workspace: a page at `/w/<id>` to upload drawings to (from a phone too) and
+  download the exports from. The model can also start one with the `new_workspace` tool and send
+  you the link.
+- Tools take paths like `<id>/plate.pdf` and reach nothing outside the workspaces. Exports go to
+  `<id>/eisen_out/` and come back with download links.
+- A workspace is deleted 7 days after its last use (`--keep-days`). Uploads are PDFs and images up
+  to 30 MB.
+
+There are no accounts: whoever has a workspace's link can open it, and anyone can use the server.
+Don't upload drawings to a server you don't run, unless the customer allows it.
+
 ## Where drawings go
 
 | Setup | What leaves the machine |
@@ -291,6 +314,7 @@ at the Windows host's address, or at `localhost` with WSL's mirrored networking.
 | `eisen-agent` with a hosted API | The same, to that provider |
 | LM Studio, Ollama, llama.cpp, vLLM on your machine or network | Nothing |
 | Open WebUI | Depends on the model you pick in it |
+| A public server | The drawing goes to the server's workspace (kept until it expires), and its text and images to the app's model provider |
 
 NFR-9 in [docs/01-requirements-specification.md](docs/01-requirements-specification.md) makes this
 an installation choice. Use hosted models only for drawings the customer allows to be shared.

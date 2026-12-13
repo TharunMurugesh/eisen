@@ -460,6 +460,10 @@ A Windows MCP client can start the server inside WSL with `wsl` as its command (
 
 When several operators share one installation, `eisen-mcp --http` runs on a server in the shop's network, next to a local model server (vLLM or Ollama on a GPU machine). The HTTP transport has no authentication today, so it MUST stay on a trusted network or behind a reverse proxy with TLS and authentication until FR-17 brings user accounts. The 0.1 plan (API service, job queue, PostgreSQL for approvals and corrections, React review UI) remains the target for this setup.
 
+### 9.4 Public server
+
+`eisen-mcp --http --data DIR` serves Eisen on the internet, for MCP apps that reach a URL (Claude on the web, the desktop app and the phone). The server can't see the user's files, so drawings are uploaded to workspaces: folders under `DIR` named by a random id, each with a web page (`/w/<id>`) for uploading drawings and downloading exports. Tools resolve every path inside a workspace (`<id>/<file>`) and refuse anything else; exports go to `<id>/eisen_out/` and return download links. A `new_workspace` tool lets the model start one and send the user the link. Workspaces are deleted a set number of days after their last use (7 by default). There are no accounts: a workspace's id is its only key. The README describes running it on Hugging Face Spaces, rebuilt on every push.
+
 ## 10. Cross-cutting concepts
 
 ### 10.1 Units, tolerances and numerics
@@ -494,6 +498,7 @@ Issue codes are stable strings. Blocking: `PRINTED_MISMATCH`, `DERIVED_MISMATCH`
 - API keys are read from the environment (`EISEN_LLM_API_KEY`, `OPENAI_API_KEY`) or the command line, never written to files.
 - `eisen-mcp --http` listens on 127.0.0.1 by default and has no authentication. Binding it to another address exposes the tools, which read and write files the server's user can reach, to the network.
 - Tools read any path the user's account can read; the model chooses the paths. Run Eisen under an account that can reach only the drawings it should.
+- A public server (`--data`, §9.4) is the exception: tools reach only the upload workspaces, which are deleted after their last use. Each workspace is as private as its random id; the server itself is open to anyone.
 - Training data (v3): drawings from a customer without a training permission record MUST NOT enter a dataset manifest.
 
 ### 10.4 Configuration
