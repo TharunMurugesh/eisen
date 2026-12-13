@@ -1,6 +1,6 @@
-"""MCP server: Claude reads drawings with these tools; deterministic code checks the reading and writes files.
+"""MCP server: an LLM reads drawings with these tools; deterministic code checks the reading and writes files.
 
-Run with `eisen-mcp` (stdio). Drawings and crops returned by these tools go into Claude's context.
+Run with `eisen-mcp` (stdio) or `eisen-mcp --http` (streamable HTTP, for clients that connect by URL). Drawings and crops returned by these tools go into the model's context.
 """
 
 from __future__ import annotations
@@ -372,11 +372,25 @@ def read_drawing(path: str) -> str:
             "Finish with what a person still needs to review.")
 
 
-def main():
+def quiet_logging():
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
     for noisy in ("pdfminer", "ezdxf", "PIL"):
         logging.getLogger(noisy).setLevel(logging.ERROR)
-    server.run("stdio")
+
+
+def main(argv: list[str] | None = None):
+    import argparse
+    ap = argparse.ArgumentParser(prog="eisen-mcp", description="The eisen MCP server: stdio by default, or streamable HTTP.")
+    ap.add_argument("--http", action="store_true", help="serve streamable HTTP at http://HOST:PORT/mcp instead of stdio")
+    ap.add_argument("--host", default="127.0.0.1", help="HTTP address (default 127.0.0.1: this machine only)")
+    ap.add_argument("--port", type=int, default=8765)
+    a = ap.parse_args(argv)
+    quiet_logging()
+    if a.http:
+        print(f"eisen MCP server at http://{a.host}:{a.port}/mcp", file=sys.stderr)
+        server.run("streamable-http", host=a.host, port=a.port)
+    else:
+        server.run("stdio")
 
 
 if __name__ == "__main__":
