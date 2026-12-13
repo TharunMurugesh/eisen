@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import math
 import operator
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -127,6 +128,12 @@ def _close(a: float, b: float) -> bool:
     return abs(a - b) <= 1e-6 * max(1.0, abs(a), abs(b))
 
 
+def _within_text(want: str) -> re.Pattern:
+    """`want` inside a longer text, but never as part of a longer number: '20' is in '20 HOLES' and 'Ø20',
+    not in '2026', '120' or '20.5'."""
+    return re.compile(r"(?<![\d.])" + re.escape(want) + r"(?!\d|\.\d)")
+
+
 def _norm_units_word(s: str) -> str:
     s = s.strip().lower().rstrip(".")
     return {"inch": "in", "inches": "in", '"': "in", "millimetre": "mm", "millimeter": "mm", "millimetres": "mm",
@@ -165,8 +172,9 @@ class _EvidenceChecker:
             return [ev.text], None
         want = normalize_text(ev.text).lower()
         hits = [t.text for t in self.page.texts if normalize_text(t.text).lower() == want]
-        if not hits:
-            hits = [t.text for t in self.page.texts if len(want) >= 2 and want in normalize_text(t.text).lower()]
+        if not hits and len(want) >= 2:
+            rx = _within_text(want)
+            hits = [t.text for t in self.page.texts if rx.search(normalize_text(t.text).lower())]
         if not hits:
             return [ev.text], f"the text '{ev.text}' is not on page {self.page.number}"
         return hits, None

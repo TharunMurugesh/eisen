@@ -83,8 +83,9 @@ class Reading:
         return self.value
 
 
-# "4×Ø6.6", "2x R5", "4X M6". Only before a symbol: "20 x 8" is a size, not 20 holes of 8.
-_COUNT_PREFIX = re.compile(r"^\s*\(?(\d+)\s*x\s*\)?\s*(?=Ø|R\s*\d|M\s*\d|DIA)", re.I)
+# "4×Ø6.6", "2x R5", "4X M6", "20Nos-Ø12" (Indian drawings). Only before a symbol: "20 x 8" is a size,
+# not 20 holes of 8.
+_COUNT_PREFIX = re.compile(r"^\s*\(?(\d+)\s*(?:x|NOS?\b\.?|NOS?(?=\s*-))\s*\)?\s*-?\s*(?=Ø|R\s*\d|M\s*\d|DIA)", re.I)
 _COUNT_SUFFIX = re.compile(r"\b(\d+)\s*(?:HOLES?|PLCS?\.?|PLACES|PL\b|PCS)", re.I)
 _THICKNESS = re.compile(rf"(?:\b[tT]\s*=\s*|\bTHK\.?\s*|\bTHICKNESS\s*:?\s*)(?P<num>{NUM})\s*(?P<unit>mm|in\b|\")?")
 _THICKNESS_POST = re.compile(rf"(?P<num>{NUM})\s*(?P<unit>mm|in\b|\")?\s*(?:THK|THICK)\b", re.I)

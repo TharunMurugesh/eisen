@@ -262,3 +262,17 @@ def test_raster_misread_outline_is_not_taken_for_a_placement_error(drawings, mp_
     r = check_part(as_part(d))
     assert "PLACEMENT_IMPRECISE" not in codes(r)
     assert any(i.code == "INK_MISS" and "outline" in i.refs for i in r.issues if i.severity == "block")
+
+
+@pytest.mark.parametrize("want,text,found", [
+    ("20", "20 HOLES", True),
+    ("20", "Ø20", True),
+    ("20", "06-04-2026", False),
+    ("20", "120", False),
+    ("20", "20.5", False),
+    ("6.6", "4xØ6.6", True),
+    ("s235", "s235jr", True),
+])
+def test_printed_text_matches_whole_numbers_only(want, text, found):
+    from eisen.validate import _within_text
+    assert bool(_within_text(want).search(text)) is found

@@ -26,6 +26,8 @@ def first(text):
     ("90°", 90.0, "angle", None),
     ("4 HOLES Ø6.6", 6.6, "diameter", 4),
     ("25,4", 25.4, "linear", None),
+    ("20Nos-ø12 HOLES", 12.0, "diameter", 20),
+    ("24 NOS. %%c14", 14.0, "diameter", 24),
 ])
 def test_dimension_kinds(text, value, kind, count):
     r = first(text)
