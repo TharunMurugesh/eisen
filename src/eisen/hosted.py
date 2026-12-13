@@ -144,9 +144,10 @@ def reset() -> None:
 
 
 def public_url_from_env() -> str:
-    """EISEN_PUBLIC_URL, or the address Hugging Face gives a Space."""
-    if os.environ.get("EISEN_PUBLIC_URL"):
-        return os.environ["EISEN_PUBLIC_URL"]
+    """EISEN_PUBLIC_URL, or the address Render or Hugging Face gives the server."""
+    for name in ("EISEN_PUBLIC_URL", "RENDER_EXTERNAL_URL"):
+        if os.environ.get(name):
+            return os.environ[name]
     if os.environ.get("SPACE_HOST"):
         return f"https://{os.environ['SPACE_HOST'].split(',')[0]}"
     return ""

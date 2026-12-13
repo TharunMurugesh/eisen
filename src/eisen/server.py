@@ -555,7 +555,7 @@ def main(argv: list[str] | None = None):
                     help="serve publicly: drawings are uploaded to workspaces in this folder, and tools can reach nothing else "
                          "(also EISEN_DATA_DIR)")
     ap.add_argument("--public-url", default=hosted.public_url_from_env(),
-                    help="the server's public address, for links (also EISEN_PUBLIC_URL; on Hugging Face, from SPACE_HOST)")
+                    help="the server's public address, for links (also EISEN_PUBLIC_URL; set by itself on Render and Hugging Face)")
     ap.add_argument("--keep-days", type=float, default=float(os.environ.get("EISEN_KEEP_DAYS", 7)),
                     help="delete a workspace this many days after its last use (default 7)")
     a = ap.parse_args(argv)

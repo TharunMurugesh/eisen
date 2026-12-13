@@ -1,5 +1,5 @@
 # Eisen as a public MCP server (see "A public server" in the README).
-# Runs as user 1000, as Hugging Face Spaces requires; serves on port 7860.
+# Runs as user 1000; serves on $PORT (Render sets it), else 7860.
 FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /usr/local/bin/uv
@@ -19,4 +19,4 @@ COPY --chown=user src ./src
 RUN uv sync --frozen --no-dev
 
 EXPOSE 7860
-CMD ["eisen-mcp", "--http", "--host", "0.0.0.0", "--port", "7860"]
+CMD ["sh", "-c", "exec eisen-mcp --http --host 0.0.0.0 --port ${PORT:-7860}"]
