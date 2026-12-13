@@ -306,6 +306,31 @@ eisen-mcp --http --host 0.0.0.0 --port 7860 --data /srv/eisen --public-url https
 There are no accounts: whoever has a workspace's link can open it, and anyone can use the server.
 Don't upload drawings to a server you don't run, unless the customer allows it.
 
+### Deploy on every push (free, on Hugging Face Spaces)
+
+The [workflow](.github/workflows/deploy.yml) runs the tests on every push, and on `master` deploys the
+server to a [Hugging Face Space](https://huggingface.co/docs/hub/spaces-sdks-docker), which builds the
+[Dockerfile](Dockerfile). Set it up once:
+
+1. Make a Hugging Face account (free, no card) and a token with write access
+   (Settings → Access Tokens → Create new token → Write).
+2. In the GitHub repository, Settings → Secrets and variables → Actions:
+   - secret `HF_TOKEN`: the token;
+   - variable `HF_SPACE`: `<your-hf-username>/eisen` (the Space is created on the first deploy).
+3. Push to `master`, or run the workflow by hand (Actions → Test and deploy → Run workflow). The first
+   build takes a few minutes.
+4. In Claude, Settings → Connectors → Add custom connector, with
+   `https://<your-hf-username>-eisen.hf.space/mcp`. A connector added on claude.ai also shows up in the
+   desktop app and the phone app.
+
+From then on every push to `master` that passes the tests is live a few minutes later; connected apps
+see the new tools and instructions in their next conversation.
+
+On the free tier the Space has 2 CPUs and 16 GB of memory. It sleeps after 48 hours without use and
+the next request wakes it, which takes about a minute. Its disk is wiped when it restarts, including
+on every deploy, so workspaces don't outlive a deploy. To deploy by hand:
+`HF_TOKEN=… uv run --no-project --with huggingface_hub python scripts/deploy_space.py <owner>/eisen`.
+
 ## Where drawings go
 
 | Setup | What leaves the machine |
