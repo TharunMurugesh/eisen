@@ -5,6 +5,7 @@ Run with `eisen-mcp` (stdio) or `eisen-mcp --http` (streamable HTTP, for clients
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import logging
@@ -18,6 +19,7 @@ from PIL import Image as PILImage
 from PIL import ImageDraw, ImageFont
 
 from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from . import __version__
 from .dxf import PROFILES, dxf_filename, write_dxf
@@ -56,6 +58,24 @@ Sheet coordinates: origin at the sheet's lower-left corner, y up; millimetres fo
 """
 
 server = MCPServer(name="eisen", title="Eisen drawing reader", instructions=INSTRUCTIONS, version=__version__)
+
+
+def _tool(**kwargs):
+    """Register a tool whose expected failures reach the model. The SDK shows the model only "Error executing
+    tool" for any exception but ToolError, so a missing file, a bad region or a missing view would leave
+    it guessing: those raise ValueError or OSError, passed on here as ToolError. The function itself stays
+    callable from Python with its own exceptions."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapped(*a, **kw):
+            try:
+                return fn(*a, **kw)
+            except (ValueError, OSError) as e:
+                raise ToolError(str(e)) from e
+        server.tool(**kwargs)(wrapped)
+        return fn
+    return deco
+
 
 log = logging.getLogger("eisen")
 
@@ -133,7 +153,7 @@ def _source_sheet(part: Part):
 
 # ---- tools --------------------------------------------------------------------------------------------
 
-@server.tool(structured_output=False)
+@_tool(structured_output=False)
 def list_drawings(folder: str, recursive: bool = False) -> str:
     """List the drawings (PDF and images) in a folder, for batch work."""
     root = Path(folder).expanduser().resolve()
@@ -145,7 +165,7 @@ def list_drawings(folder: str, recursive: bool = False) -> str:
     return json.dumps({"folder": str(root), "count": len(out), "drawings": out}, indent=1)
 
 
-@server.tool(structured_output=False)
+@_tool(structured_output=False)
 def open_drawing(path: str) -> list:
     """Open a drawing: sheet size and format, primitive counts per page, line widths, unit and scale hints, and an overview image of page 1."""
     sheet = load_sheet(path)
@@ -194,7 +214,7 @@ def open_drawing(path: str) -> list:
     return [json.dumps(summary, indent=1, ensure_ascii=False), _png(_draw_grid(rd.image, rd, sheet.pages[0].units))]
 
 
-@server.tool(structured_output=False)
+@_tool(structured_output=False)
 def view_region(path: str, page: int = 1, x0: float | None = None, y0: float | None = None, x1: float | None = None,
                 y1: float | None = None, max_px: int = 1600, grid: bool = True) -> list:
     """Render part of a sheet as an image to read it closely. Region in sheet coordinates (origin lower-left, y up;
@@ -207,7 +227,7 @@ def view_region(path: str, page: int = 1, x0: float | None = None, y0: float | N
     return [info, _png(img)]
 
 
-@server.tool(structured_output=False)
+@_tool(structured_output=False)
 def get_text(path: str, page: int = 1, x0: float | None = None, y0: float | None = None, x1: float | None = None,
              y1: float | None = None, contains: str | None = None, limit: int = 300) -> str:
     """Text items from the PDF's text layer with ids (cite them as evidence text_id), centre position, angle and height.
@@ -231,7 +251,7 @@ def get_text(path: str, page: int = 1, x0: float | None = None, y0: float | None
     return "\n".join(lines)
 
 
-@server.tool(structured_output=False)
+@_tool(structured_output=False)
 def get_geometry(path: str, page: int = 1, x0: float | None = None, y0: float | None = None, x1: float | None = None,
                  y1: float | None = None, solid_only: bool = False, min_length: float = 0.0, min_width: float = 0.0,
                  limit: int = 300) -> str:
@@ -277,7 +297,7 @@ def get_geometry(path: str, page: int = 1, x0: float | None = None, y0: float | 
     return "\n".join(out)
 
 
-@server.tool(structured_output=False)
+@_tool(structured_output=False)
 def check_part(part: Part) -> str:
     """Check a reading: geometry (closed, inside, no overlaps, thin webs), every value's evidence against the printed text,
     mass against the printed mass, and the part against the drawn geometry (or ink, for images). Severity: block stops export,
@@ -287,7 +307,7 @@ def check_part(part: Part) -> str:
     return json.dumps(d, indent=1, ensure_ascii=False)
 
 
-@server.tool(structured_output=False)
+@_tool(structured_output=False)
 def overlay_part(part: Part, max_px: int = 1600) -> list:
     """Draw the reading (red) over the drawing at source.view, with feature ids, to confirm it visually. Green cross: part origin."""
     sheet = _source_sheet(part)
@@ -330,7 +350,7 @@ def _default_out_dir(part: Part) -> Path:
     return Path.cwd() / "eisen_out"
 
 
-@server.tool(structured_output=False)
+@_tool(structured_output=False)
 def export_dxf(part: Part, out_dir: str | None = None, profile: str = "default") -> str:
     """Check the part, then write the nesting DXF (AutoCAD 2000 ASCII unless the profile says otherwise), the part as
     .mdf.json and a review report (.report.md), and verify the DXF by reading it back. Refuses while any issue blocks.
@@ -367,7 +387,7 @@ def export_dxf(part: Part, out_dir: str | None = None, profile: str = "default")
     }, indent=1, ensure_ascii=False)
 
 
-@server.tool(structured_output=False)
+@_tool(structured_output=False)
 def write_job_file(part_files: list[str], out_path: str) -> str:
     """Write the nesting job file (CSV: part, material, thickness, quantity, DXF) from exported .mdf.json files,
     and group the parts by material and thickness."""

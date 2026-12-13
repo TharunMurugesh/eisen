@@ -115,7 +115,7 @@ def test_bad_input_is_a_clear_error():
     assert res.is_error
     assert "diameter" in " ".join(texts(res))
     res = call("open_drawing", {"path": "/no/such/file.pdf"})
-    assert res.is_error
+    assert res.is_error and "/no/such/file.pdf" in texts(res)[0]  # the reason reaches the model
 
 
 def test_stdio_server_as_claude_code_runs_it(drawings):
