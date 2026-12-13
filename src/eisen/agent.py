@@ -56,17 +56,18 @@ def inline_refs(schema: dict) -> dict:
     It makes the tool definitions about 1.7 times larger, so it is off unless asked for."""
     defs = schema.get("$defs", {})
 
-    def walk(node, depth=0):
-        if depth > 20:
-            raise ValueError("schema nests too deeply to inline")
+    def walk(node, expanding=()):
         if isinstance(node, dict):
             ref = node.get("$ref")
             if isinstance(ref, str) and ref.startswith("#/$defs/"):
-                merged = {**copy.deepcopy(defs[ref.split("/")[-1]]), **{k: v for k, v in node.items() if k != "$ref"}}
-                return walk(merged, depth + 1)
-            return {k: walk(v, depth + 1) for k, v in node.items() if k != "$defs"}
+                name = ref.split("/")[-1]
+                if name in expanding:  # a recursive definition has no finite inline form
+                    raise ValueError(f"schema refers to itself through {name}; it can't be inlined")
+                merged = {**copy.deepcopy(defs[name]), **{k: v for k, v in node.items() if k != "$ref"}}
+                return walk(merged, expanding + (name,))
+            return {k: walk(v, expanding) for k, v in node.items() if k != "$defs"}
         if isinstance(node, list):
-            return [walk(v, depth + 1) for v in node]
+            return [walk(v, expanding) for v in node]
         return node
 
     return walk(schema)
