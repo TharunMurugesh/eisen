@@ -24,6 +24,7 @@ from .schema import (
     RectOutline,
     SlotCut,
     View,
+    expand_cutouts,
 )
 from .units import mm_per_unit
 
@@ -269,7 +270,7 @@ def part_contours(part: Part) -> tuple[Contour, list[Contour], list[GeometryErro
         errors.append(e)
         outline = None
     cuts = []
-    for c in part.cutouts:
+    for c in expand_cutouts(part):
         try:
             cuts.append(cutout_contour(c))
         except GeometryError as e:

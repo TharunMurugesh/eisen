@@ -12,7 +12,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from .geometry import Contour, bulge_arc, part_contours
-from .schema import CircleCut, Part, RectCut, SlotCut
+from .schema import CircleCut, Part, RectCut, SlotCut, expand_cutouts
 from .units import MM_PER_PT, mm_per_unit
 
 PT = 1 / MM_PER_PT  # points per mm
@@ -212,7 +212,7 @@ def draw_part_pdf(part: Part, path: str | Path, *, sheet=(297.0, 210.0), origin=
         pen.contour(ct)
 
     # centre lines
-    for cut in part.cutouts:
+    for cut in expand_cutouts(part):
         if isinstance(cut, CircleCut):
             _centre_cross(pen, *pen.part(cut.x, cut.y), cut.d / 2 * k + 2.5)
         elif isinstance(cut, (SlotCut, RectCut)):
@@ -225,7 +225,7 @@ def draw_part_pdf(part: Part, path: str | Path, *, sheet=(297.0, 210.0), origin=
     printed.append({"text": F(oy1 - oy0), "for": "outline.height"})
 
     # holes: one callout per diameter, first hole positioned from the left and top edges
-    circles = [ct for ct in part.cutouts if isinstance(ct, CircleCut)]
+    circles = [ct for ct in expand_cutouts(part) if isinstance(ct, CircleCut)]
     groups: dict[float, list[CircleCut]] = {}
     for ct in circles:
         groups.setdefault(round(ct.d, 9), []).append(ct)
@@ -249,7 +249,7 @@ def draw_part_pdf(part: Part, path: str | Path, *, sheet=(297.0, 210.0), origin=
             first_done = True
 
     # slots and rectangular cutouts
-    for cut in part.cutouts:
+    for cut in expand_cutouts(part):
         if isinstance(cut, SlotCut) and abs(cut.angle) < 1e-9:
             cx, cy = pen.part(cut.x, cut.y)
             cc = cut.length if cut.length_type == "center_to_center" else cut.length - cut.width
@@ -269,7 +269,7 @@ def draw_part_pdf(part: Part, path: str | Path, *, sheet=(297.0, 210.0), origin=
 
     if dimension_positions:
         # baseline position dimensions for every cutout centre, from the left and bottom edges
-        for i, cut in enumerate([c_ for c_ in part.cutouts if hasattr(c_, "x")]):
+        for i, cut in enumerate([c_ for c_ in expand_cutouts(part) if hasattr(c_, "x")]):
             cx, cy = pen.part(cut.x, cut.y)
             _hdim(pen, sx0, cx, sy0 - 22 - 7 * i, sy0, cy, F(cut.x - ox0))
             printed.append({"text": F(cut.x - ox0), "for": f"{cut.id}.x"})

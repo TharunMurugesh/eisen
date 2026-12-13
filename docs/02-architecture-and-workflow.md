@@ -365,7 +365,7 @@ Abridged from `tests/fixtures/mounting_plate.mdf.json`:
 | --- | --- |
 | Part | `units` (`mm` or `in`), `part` (id, name, revision, material, thickness, quantity, general tolerance, declared mass), `outline`, `cutouts`, `source`, `notes` |
 | Outline | `rect` (width, height, corner radius) or `profile` (start point and line/arc segments) |
-| Cutout | `circle` (x, y, d), `slot` (x, y, length, width, length type, angle), `rect` (centre, width, height, corner radius, angle), `profile` |
+| Cutout | `circle` (x, y, d), `slot` (x, y, length, width, length type, angle), `rect` (centre, width, height, corner radius, angle), `profile`, `pattern` (equal copies of a circle, slot or rect at a constant pitch: the first copy, count, dx, dy, and count2, dx2, dy2 for a grid; its copies are named `id.1`, `id.2`, … and checked one by one) |
 | Evidence | per value: `source` (printed, derived, assumed, scaled), `text_id` or `text`, `calc`, `rule`, `note` |
 | Source | drawing file, page, and `view` (origin and scale on the sheet, rotation) that places the part on the drawing |
 

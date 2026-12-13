@@ -6,7 +6,7 @@ import csv
 import json
 from pathlib import Path
 
-from .schema import Part, required_params
+from .schema import Part, evidence_features, required_params
 from .validate import Report
 
 
@@ -61,7 +61,7 @@ def part_report_md(part: Part, report: Report, dxf: dict | None = None, dxf_name
     lines.append("")
 
     lines += ["## Values and where they came from", "", "| Value | | Source | Evidence |", "|---|---|---|---|"]
-    feats = [("outline", part.outline)] + [(f.id, f) for f in part.cutouts]
+    feats = evidence_features(part)
     for owner, f in feats:
         for key in required_params(f):
             value = "profile" if key == "geometry" else _fmt(getattr(f, key))

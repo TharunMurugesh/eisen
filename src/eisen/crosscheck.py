@@ -18,7 +18,7 @@ import numpy as np
 import shapely
 
 from .geometry import Contour, from_sheet_fn, to_sheet_fn
-from .schema import Part, View
+from .schema import Part, View, expand_cutouts
 from .sheet import Arc, Curve, Line, Page, Sheet, render
 from .units import mm_per_unit
 
@@ -237,7 +237,7 @@ def vector_crosscheck(part: Part, outline: Contour, cuts: list[Contour], page: P
     # centre marks, centre lines and extension lines run through a feature's centre (often solid, and drawn
     # thicker than the outline): they explain themselves
     to_sheet = to_sheet_fn(view)
-    centres = [(c.x, c.y) for c in part.cutouts if c.type in ("circle", "slot", "rect")]
+    centres = [(c.x, c.y) for c in expand_cutouts(part) if c.type in ("circle", "slot", "rect")]
     ox0, oy0, ox1, oy1 = outline.bbox()
     centres.append(((ox0 + ox1) / 2, (oy0 + oy1) / 2))
     centres = to_sheet(np.array(centres, dtype=float))

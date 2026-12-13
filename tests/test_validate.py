@@ -343,3 +343,43 @@ def test_mass_printed_without_holes_is_explained(mp_reading):
     d["part"]["evidence"].pop("declared_mass_kg")
     msg = next(i.message for i in check_part(as_part(d)).issues if i.code == "MASS_MISMATCH")
     assert "Without the round holes" in msg
+
+
+def as_grid(mp_reading):
+    """The four holes as one 2 × 2 pattern: the first copy at H3, pitch 90 across and 40 up."""
+    d = copy.deepcopy(mp_reading)
+    h1 = d["cutouts"][0]
+    d["cutouts"] = [{
+        "id": "H", "type": "pattern",
+        "feature": {"type": "circle", "x": 15, "y": 15, "d": 6.6,
+                    "evidence": {"x": h1["evidence"]["x"], "y": {"source": "assumed", "rule": "mirror of H1 about the horizontal centre line", "calc": "15"},
+                                 "d": h1["evidence"]["d"]}},
+        "count": 2, "dx": 90, "count2": 2, "dy2": 40,
+        "evidence": {"count": {"source": "assumed", "rule": "two holes a row, symmetric about the vertical centre line"},
+                     "dx": {"source": "derived", "calc": "120 - 2 * 15"},
+                     "count2": {"source": "assumed", "rule": "two rows, symmetric about the horizontal centre line"},
+                     "dy2": {"source": "derived", "calc": "70 - 2 * 15"}},
+    }] + d["cutouts"][4:]
+    return d
+
+
+def test_hole_pattern_reads_like_its_holes(mp_reading):
+    r = check_part(as_part(as_grid(mp_reading)))
+    assert r.ok_to_export, [i.message for i in r.issues if i.severity == "block"]
+    assert not {"DRAWN_MISMATCH", "UNEXPLAINED_GEOMETRY", "COUNT_MISMATCH", "UNSOURCED"} & set(codes(r))
+    assert set(r.summary["crosscheck"]["features"]) == {"outline", "H.1.1", "H.1.2", "H.2.1", "H.2.2", "S1"}
+
+
+def test_hole_pattern_mistakes_are_caught(mp_reading):
+    d = as_grid(mp_reading)
+    d["cutouts"][0]["dx"] = 80  # pitch misread: the copies miss the drawn holes
+    d["cutouts"][0]["evidence"]["dx"]["calc"] = "120 - 40"
+    r = check_part(as_part(d))
+    assert "DRAWN_MISMATCH" in codes(r) and "UNEXPLAINED_GEOMETRY" in codes(r)
+    d = as_grid(mp_reading)
+    d["cutouts"][0]["count2"] = 1  # a row of two, so the callout's 4 holes don't add up
+    del d["cutouts"][0]["dy2"], d["cutouts"][0]["evidence"]["count2"], d["cutouts"][0]["evidence"]["dy2"]
+    r = check_part(as_part(d))
+    assert "COUNT_MISMATCH" in codes(r)
+    with pytest.raises(ValueError, match="same place"):
+        as_part({**as_grid(mp_reading), "cutouts": [{**as_grid(mp_reading)["cutouts"][0], "dx": 0}]})

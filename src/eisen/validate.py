@@ -17,7 +17,17 @@ import shapely
 
 from .crosscheck import ink_crosscheck, vector_crosscheck
 from .geometry import Contour, density_for, mass_kg, net_area, part_contours
-from .schema import FIELD_KIND, Evidence, Part, ProfileOutline, RectOutline, required_params
+from .schema import (
+    FIELD_KIND,
+    Evidence,
+    Part,
+    PatternCut,
+    ProfileOutline,
+    RectOutline,
+    evidence_features,
+    expand_cutouts,
+    required_params,
+)
 from .sheet import Page, Sheet, load_sheet
 from .units import Reading, convert, mm_per_unit, normalize_text, parse_dimension_text
 
@@ -177,6 +187,7 @@ class _EvidenceChecker:
                     self.page_numbers.add(round(r.value, 9))
                     self.page_numbers.add(round(r.in_units(part.units), 9))
         self.cited_counts: dict[str, list[str]] = {}  # text key -> features citing it for "d"
+        self.copies: dict[str, list[str]] = {}  # pattern id -> its copies, each of which a cited callout counts
         self.cited_reading: dict[str, Reading] = {}
 
     def _find_texts(self, ev: Evidence) -> tuple[list[str], str | None]:
@@ -241,7 +252,7 @@ class _EvidenceChecker:
                                          f"{label} = {float(value):g} but the cited text '{texts[0] if texts else ev.text}' gives {shown}.", [owner]))
             if key == "d" and texts:
                 tkey = ev.text_id or normalize_text(texts[0])
-                self.cited_counts.setdefault(tkey, []).append(owner)
+                self.cited_counts.setdefault(tkey, []).extend(self.copies.get(owner, [owner]))
                 if readings:
                     self.cited_reading[tkey] = readings[0]
         elif ev.source == "derived":
@@ -320,7 +331,7 @@ def check_part(part: Part, sheet: Sheet | None = None, tol_mm: float = 0.05) -> 
     u = part.units
 
     # identity and part data
-    ids = [c.id for c in part.cutouts]
+    ids = [c.id for c in expand_cutouts(part)] + [c.id for c in part.cutouts if isinstance(c, PatternCut)]
     dupes = sorted({i for i in ids if ids.count(i) > 1})
     if dupes:
         issues.append(Issue("block", "DUPLICATE_ID", f"Feature ids must be unique: {', '.join(dupes)}.", dupes))
@@ -381,10 +392,11 @@ def check_part(part: Part, sheet: Sheet | None = None, tol_mm: float = 0.05) -> 
                                     f"{names[i]} and {names[j]} are {a.distance(b):.3g} {u} apart, less than {min_web:g} {u}.", [names[i], names[j]]))
 
     # nearly equal sizes that are not both printed separately: a drafting slip?
-    sized = [(c, k) for c in part.cutouts for k in ("d", "width", "length", "height") if hasattr(c, k)]
+    bases = [(o, f) for o, f in evidence_features(part)[1:] if f.type != "pattern"]  # a pattern's copies are equal by definition
+    sized = [(o, c, k) for o, c in bases for k in ("d", "width", "length", "height") if hasattr(c, k)]
     for i in range(len(sized)):
         for j in range(i + 1, len(sized)):
-            (c1, k1), (c2, k2) = sized[i], sized[j]
+            (o1, c1, k1), (o2, c2, k2) = sized[i], sized[j]
             if c1.type != c2.type or k1 != k2:
                 continue
             v1, v2 = getattr(c1, k1), getattr(c2, k2)
@@ -394,14 +406,15 @@ def check_part(part: Part, sheet: Sheet | None = None, tol_mm: float = 0.05) -> 
                                       and (e1.text_id or e1.text) != (e2.text_id or e2.text))
                 if not separately_printed:
                     issues.append(Issue("review", "NEAR_EQUAL",
-                                        f"{c1.id}.{k1} = {v1:g} and {c2.id}.{k2} = {v2:g} are nearly equal. Should they be the same?",
-                                        [c1.id, c2.id]))
+                                        f"{o1}.{k1} = {v1:g} and {o2}.{k2} = {v2:g} are nearly equal. Should they be the same?",
+                                        [o1, o2]))
 
     # evidence
     sheet, page, src_issues = _resolve_source(part, sheet)
     issues += src_issues
     checker = _EvidenceChecker(part, page)
-    features = [("outline", part.outline)] + [(c.id, c) for c in part.cutouts]
+    checker.copies = {c.id: [k.id for k in c.copies()] for c in part.cutouts if isinstance(c, PatternCut)}
+    features = evidence_features(part)
     for owner, f in features:
         assumed: list = []
         unsourced: list = []
@@ -493,6 +506,9 @@ def check_part(part: Part, sheet: Sheet | None = None, tol_mm: float = 0.05) -> 
                 strict.add(owner)
         if getattr(f, "type", None) == "slot":
             strict.add(owner)  # length_type is an interpretation only the drawing can confirm
+    for c in part.cutouts:  # the drawing checks a pattern copy by copy
+        if isinstance(c, PatternCut) and c.id in strict:
+            strict.update(k.id for k in c.copies())
     view = part.source.view if part.source else None
     if sheet is not None and page is not None and not gerrors:
         if view is None:

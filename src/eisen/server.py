@@ -45,7 +45,9 @@ For each drawing:
    Set source.view.origin to the sheet position of the outline's lower-left corner, and source.view.scale to sheet units per part unit
    (PDF in mm: 1 at 1:1, 0.5 at 1:2; an inch part at 1:1 is 25.4; images: pixels per part unit, measured from a known dimension).
 4. Write the part. Origin at the outline's lower-left corner, x right, y up. Features: circle (x, y, d), slot (x, y, length, width,
-   length_type, angle), rect (centre x, y, width, height, corner_radius, angle), profile (lines and arcs). Give every value evidence:
+   length_type, angle), rect (centre x, y, width, height, corner_radius, angle), profile (lines and arcs), and pattern: equal copies
+   of a circle, slot or rect at a constant pitch (feature = the first copy, count, dx, dy; count2, dx2, dy2 for a grid), so a row of
+   holes is one entry, not one per hole. Give every value evidence:
    printed (text_id from get_text, or text when there is no text layer), derived (calc from printed numbers, e.g. "70 - 15"),
    assumed (rule, e.g. symmetric about a drawn centre line, plus calc; always reviewed), scaled (measured; needs a person's approval).
    Slots: if the length's extension lines touch the end-arc centres it is center_to_center; at the tips it is overall.

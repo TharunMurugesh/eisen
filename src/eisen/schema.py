@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Point = tuple[float, float]
 
@@ -102,7 +102,59 @@ class ProfileCut(_Model):
     evidence: EvidenceMap = Field(default_factory=dict, description="Key: geometry")
 
 
-Cutout = Annotated[Union[CircleCut, SlotCut, RectCut, ProfileCut], Field(discriminator="type")]
+class PatternCircle(CircleCut):
+    id: str | None = Field(None, description="Not needed: the copies are named after the pattern")
+
+
+class PatternSlot(SlotCut):
+    id: str | None = Field(None, description="Not needed: the copies are named after the pattern")
+
+
+class PatternRect(RectCut):
+    id: str | None = Field(None, description="Not needed: the copies are named after the pattern")
+
+
+PatternFeature = Annotated[Union[PatternCircle, PatternSlot, PatternRect], Field(discriminator="type")]
+
+
+class PatternCut(_Model):
+    """Equal copies of one circle, slot or rect cutout at a constant pitch: a row (count, dx, dy) or a grid (also count2,
+    dx2, dy2). The feature's x, y place the first copy, with its evidence; copy i is i × (dx, dy) from it, and in a grid
+    copy (i, j) is also j × (dx2, dy2) from it. The copies are named id.1, id.2, ... (id.1.1, id.1.2, ... in a grid).
+    A row of 7 holes at 85 mm pitch: count 7, dx 85, with count evidence such as derived "6 + 1" from "6x85=510"."""
+
+    id: str
+    type: Literal["pattern"]
+    feature: PatternFeature
+    count: int = Field(ge=2, description="Copies along (dx, dy), the first included")
+    dx: float = 0.0
+    dy: float = 0.0
+    count2: int = Field(1, ge=1, description="Rows of copies along (dx2, dy2), for a grid")
+    dx2: float = 0.0
+    dy2: float = 0.0
+    evidence: EvidenceMap = Field(default_factory=dict, description="Keys: count, and dx, dy where not 0; count2, dx2, dy2 in a grid. "
+                                  "The feature's own values carry their evidence in feature.evidence.")
+
+    @model_validator(mode="after")
+    def _pitch(self):
+        if self.dx == 0 and self.dy == 0:
+            raise ValueError(f"pattern {self.id}: dx and dy are both 0, so every copy is in the same place")
+        if self.count2 > 1 and self.dx2 == 0 and self.dy2 == 0:
+            raise ValueError(f"pattern {self.id}: count2 > 1 needs dx2 or dy2")
+        return self
+
+    def copies(self) -> list:
+        """The copies, as plain cutouts with their own ids and positions."""
+        out = []
+        for j in range(self.count2):
+            for i in range(self.count):
+                name = f"{self.id}.{i + 1}" if self.count2 == 1 else f"{self.id}.{j + 1}.{i + 1}"
+                out.append(self.feature.model_copy(update={
+                    "id": name, "x": self.feature.x + i * self.dx + j * self.dx2, "y": self.feature.y + i * self.dy + j * self.dy2}))
+        return out
+
+
+Cutout = Annotated[Union[CircleCut, SlotCut, RectCut, ProfileCut, PatternCut], Field(discriminator="type")]
 
 
 class RectOutline(_Model):
@@ -164,9 +216,30 @@ class Part(_Model):
     notes: list[str] = Field(default_factory=list)
 
 
+def expand_cutouts(part: Part) -> list:
+    """Every cutout as cut: patterns replaced by their copies."""
+    out = []
+    for c in part.cutouts:
+        out += c.copies() if isinstance(c, PatternCut) else [c]
+    return out
+
+
+def evidence_features(part: Part) -> list[tuple[str, object]]:
+    """(owner, feature) for every set of values that carries evidence. A pattern gives two: its feature (the first
+    copy's values) and the pattern itself (count and pitch), both under the pattern's id."""
+    out: list[tuple[str, object]] = [("outline", part.outline)]
+    for c in part.cutouts:
+        if isinstance(c, PatternCut):
+            out += [(c.id, c.feature), (c.id, c)]
+        else:
+            out.append((c.id, c))
+    return out
+
+
 # Which parameters of each feature need evidence, and what kind of printed number they are.
 FIELD_KIND = {
     "x": "linear", "y": "linear", "width": "linear", "height": "linear", "length": "linear",
+    "dx": "linear", "dy": "linear", "dx2": "linear", "dy2": "linear", "count": "count", "count2": "count",
     "d": "diameter", "corner_radius": "radius", "angle": "angle",
     "thickness": "thickness", "quantity": "count", "declared_mass_kg": "mass",
 }
@@ -177,6 +250,11 @@ def required_params(feature) -> list[str]:
     t = feature.type
     if t == "profile":
         return ["geometry"]
+    if t == "pattern":
+        keys = ["count"] + [k for k in ("dx", "dy") if getattr(feature, k)]
+        if feature.count2 > 1:
+            keys += ["count2"] + [k for k in ("dx2", "dy2") if getattr(feature, k)]
+        return keys
     if isinstance(feature, RectOutline):
         keys = ["width", "height"]
     elif t == "circle":
