@@ -119,7 +119,7 @@ flowchart LR
 | Problem | Approach | Why |
 | --- | --- | --- |
 | A model can be wrong without knowing it | The model reads; code decides. Every value cites evidence, and the checks compare it with the printed text and the drawn geometry. Export is refused while anything blocks. | Each line in the DXF traces back to a printed or proven value (ADR-001, ADR-010). |
-| Most drawings already show the flat pattern | Give the model the exact vector geometry and text with ids, and check its reading against them within 0.05 mm. | CAD-exported PDFs are drawn to scale, so a misread value disagrees with the drawing (ADR-002). |
+| Most drawings already show the flat pattern | Give the model the exact vector geometry and text with ids, and check its reading against them within 0.05 mm, or the sheet's own precision when that is coarser. | CAD-exported PDFs are drawn to scale, so a misread value disagrees with the drawing (ADR-002). |
 | Training data does not exist yet | Use a general LLM as the reader now; collect approved readings as the corpus for in-house models later. | Works on day one; the corpus builds itself (ADR-011). |
 | Shops differ in which model they may use | Speak MCP, the open protocol for model tools, and connect OpenAI-compatible endpoints for models with no MCP client. | One code path for Claude, other hosted models and local models (ADR-012). |
 | Confidential drawings | Local models through Ollama, LM Studio or similar keep drawings on the machine. | NFR-9 without giving up the LLM reader (ADR-013). |
@@ -470,7 +470,7 @@ When several operators share one installation, `eisen-mcp --http` runs on a serv
 | Purpose | Value |
 | --- | --- |
 | Printed or derived value against its evidence | relative 1 × 10⁻⁶ |
-| Reading against drawn vector geometry | 0.05 mm |
+| Reading against drawn vector geometry | max(0.05 mm on the part, 2 × the PDF's coordinate grid, 0.01 mm on the sheet), after fitting the placement to the drawn outline (a correction of at most max(10 × tolerance, 0.5% of the view)) |
 | Unexplained drawn geometry inside the part | lines farther than max(4 × tolerance, 0.1 mm) from every feature |
 | Reading against ink on images | max(1.5 px, 0.1 mm), reported in mm per drawing |
 | Near-equal sizes flagged | within 5% but not equal |
@@ -484,7 +484,7 @@ When several operators share one installation, `eisen-mcp --http` runs on a serv
 | review | Assumption, measurement or doubtful reading | Listed in the report for the person approving |
 | info | Context | Listed in the check results |
 
-Issue codes are stable strings. Blocking: `PRINTED_MISMATCH`, `DERIVED_MISMATCH`, `EVIDENCE_INVALID`, `MATERIAL_MISSING`, `THICKNESS_MISSING`, `OUTLINE_INVALID`, `CUTOUT_INVALID`, `GEOMETRY_INVALID`, `CUTOUT_OUTSIDE`, `CUTOUTS_OVERLAP`, `DUPLICATE_ID`, `SOURCE_PAGE`, `PLACEMENT_MISMATCH`, `PLACEMENT_IMPRECISE`, and `DRAWN_MISMATCH` / `INK_MISS` for features with any value not printed. Review: `ASSUMED`, `SCALED_VALUE`, `UNSOURCED`, `PRINTED_NOT_FOUND`, `CALC_NUMBER_NOT_PRINTED`, `COUNT_MISMATCH`, `UNEXPLAINED_GEOMETRY`, `NOTHING_DRAWN_HERE`, `THIN_WEB`, `NEAR_EQUAL`, `THREAD_HOLE`, `MASS_MISMATCH`, `MATERIAL_UNRECOGNISED`, `NO_PLACEMENT`, `FRAME_ORIGIN`, `INK_UNCLEAR`, `PART_ID_MISSING`, `QUANTITY_MISSING`, `SOURCE_NOT_FOUND`, and `DRAWN_MISMATCH` / `INK_MISS` for fully printed features. Info: `MASS_OK`, `MASS_NOT_CHECKED`, `RASTER_ONLY`, `TEXT_NOT_VERIFIABLE`.
+Issue codes are stable strings. Blocking: `PRINTED_MISMATCH`, `DERIVED_MISMATCH`, `EVIDENCE_INVALID`, `MATERIAL_MISSING`, `THICKNESS_MISSING`, `OUTLINE_INVALID`, `CUTOUT_INVALID`, `GEOMETRY_INVALID`, `CUTOUT_OUTSIDE`, `CUTOUTS_OVERLAP`, `DUPLICATE_ID`, `SOURCE_PAGE`, `PLACEMENT_MISMATCH`, `PLACEMENT_IMPRECISE`, and `DRAWN_MISMATCH` / `INK_MISS` for features with any value not printed. Review: `ASSUMED`, `SCALED_VALUE`, `UNSOURCED`, `PRINTED_NOT_FOUND`, `CALC_NUMBER_NOT_PRINTED`, `COUNT_MISMATCH`, `UNEXPLAINED_GEOMETRY`, `NOTHING_DRAWN_HERE`, `THIN_WEB`, `NEAR_EQUAL`, `THREAD_HOLE`, `MASS_MISMATCH`, `MATERIAL_UNRECOGNISED`, `NO_PLACEMENT`, `FRAME_ORIGIN`, `INK_UNCLEAR`, `PART_ID_MISSING`, `QUANTITY_MISSING`, `SOURCE_NOT_FOUND`, and `DRAWN_MISMATCH` / `INK_MISS` for fully printed features. Info: `MASS_OK`, `MASS_NOT_CHECKED`, `PLACEMENT_REFINED`, `RASTER_ONLY`, `TEXT_NOT_VERIFIABLE`.
 
 ### 10.3 Security and confidentiality
 

@@ -25,6 +25,9 @@ def drawings(tmp_path_factory, parts):
     out["rotated"] = (d / "rotated.pdf", draw_part_pdf(parts["mounting_plate"], d / "rotated.pdf", rotate_page=90))
     out["half"] = (d / "half.pdf", draw_part_pdf(parts["mounting_plate"], d / "half.pdf", drawing_scale=0.5, ctm_scale=0.24,
                                                  origin=(60.0, 80.0)))
+    # like AutoCAD's plotter-style export: 1:8, every coordinate rounded to a 600 dpi grid
+    out["plotter"] = (d / "plotter.pdf", draw_part_pdf(parts["mounting_plate"], d / "plotter.pdf", drawing_scale=1 / 8,
+                                                       grid_dpi=600))
     metas = draw_multipage_pdf([parts["small_plate"], parts["l_bracket"]], d / "batch.pdf")
     out["batch"] = (d / "batch.pdf", metas)
     # an image of the mounting plate drawing, as a raster input (10 px per mm)

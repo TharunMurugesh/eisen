@@ -284,3 +284,40 @@ def test_unknown_material_is_reported_not_replaced(mp_reading):
     assert "mass" not in r.summary and r.summary["material_class"] == "unknown"
     r = mutate(mp_reading, lambda d: d["part"].update(material="RUBBER"))
     assert "MASS_NOT_CHECKED" in codes(r, "info") and "MATERIAL_UNRECOGNISED" not in codes(r)
+
+
+def plotter_reading(drawings, mp_reading, view):
+    d = copy.deepcopy(mp_reading)
+    d["source"]["file"] = str(drawings["plotter"][0])
+    d["source"]["view"] = view
+    return d
+
+
+def test_coordinate_grid_is_detected(drawings):
+    assert load_sheet(drawings["plotter"][0]).page(1).coordinate_grid == pytest.approx(25.4 / 600)
+    assert load_sheet(drawings["mounting_plate"][0]).page(1).coordinate_grid is None
+
+
+def test_tolerance_follows_the_sheet_precision(drawings, mp_reading):
+    # at 1:8 one 600 dpi grid step is 0.34 mm on the part: a fixed 0.05 mm would fail every correct reading
+    exact = {"origin": [45.0, 70.0], "scale": 0.125}
+    r = check_part(as_part(plotter_reading(drawings, mp_reading, exact)))
+    cc = r.summary["crosscheck"]
+    assert not {"DRAWN_MISMATCH", "PLACEMENT_MISMATCH"} & set(codes(r))
+    assert cc["tolerance_mm"] == pytest.approx(2 * 25.4 / 600 / 0.125, rel=1e-3)
+    assert "rounded" in cc["tolerance_reason"]
+
+    def moved(d):
+        d["cutouts"][1]["x"] += 2
+    d = plotter_reading(drawings, mp_reading, exact)
+    moved(d)
+    assert "DRAWN_MISMATCH" in codes(check_part(as_part(d)))
+
+
+def test_hand_measured_placement_is_fitted(drawings, mp_reading):
+    rough = {"origin": [45.03, 69.98], "scale": 0.12505}
+    r = check_part(as_part(plotter_reading(drawings, mp_reading, rough)))
+    assert not {"DRAWN_MISMATCH", "PLACEMENT_MISMATCH"} & set(codes(r))
+    assert "PLACEMENT_REFINED" in codes(r, "info")
+    fitted = r.summary["crosscheck"]["placement_fit"]["fitted_view"]
+    assert fitted["origin"] == pytest.approx([45.0, 70.0], abs=0.03)

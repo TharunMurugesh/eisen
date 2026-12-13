@@ -33,12 +33,16 @@ def fmt(value: float, units: str, inch_style: str = "decimal") -> str:
 
 
 class _Pen:
-    def __init__(self, c, origin, k, ctm_scale):
-        self.c, self.ox, self.oy, self.k, self.s = c, origin[0], origin[1], k, ctm_scale
+    def __init__(self, c, origin, k, ctm_scale, grid_mm=None):
+        self.c, self.ox, self.oy, self.k, self.s, self.g = c, origin[0], origin[1], k, ctm_scale, grid_mm
+
+    def q(self, v_mm):
+        """Round to the export grid, as plotter-style PDF exports do."""
+        return round(v_mm / self.g) * self.g if self.g else v_mm
 
     # sheet mm -> drawing coordinates (points, divided by the CTM scale under test)
     def P(self, x_mm, y_mm):
-        return x_mm * PT / self.s, y_mm * PT / self.s
+        return self.q(x_mm) * PT / self.s, self.q(y_mm) * PT / self.s
 
     def part(self, x, y):
         return self.ox + self.k * x, self.oy + self.k * y
@@ -48,6 +52,11 @@ class _Pen:
 
     def line(self, x1, y1, x2, y2):
         self.c.line(*self.P(x1, y1), *self.P(x2, y2))
+
+    def rect(self, x, y, w, h):
+        x0, y0 = self.P(x, y)
+        x1, y1 = self.P(x + w, y + h)
+        self.c.rect(x0, y0, x1 - x0, y1 - y0)
 
     def text(self, x, y, s, size=3.5, angle=0.0, anchor="centre"):
         c = self.c
@@ -78,7 +87,7 @@ class _Pen:
         c = self.c
         if ct.kind == "circle":
             cx, cy = self.part(ct.cx, ct.cy)
-            c.circle(*self.P(cx, cy), ct.r * self.k * PT / self.s, stroke=1, fill=0)
+            c.circle(*self.P(cx, cy), self.q(ct.r * self.k) * PT / self.s, stroke=1, fill=0)
             return
         p = c.beginPath()
         n = len(ct.verts)
@@ -134,8 +143,9 @@ def _centre_cross(pen, x, y, half):
 
 def draw_part_pdf(part: Part, path: str | Path, *, sheet=(297.0, 210.0), origin=(45.0, 70.0), drawing_scale=1.0,
                   rotate_page: int = 0, ctm_scale: float = 1.0, dimension_positions: bool = False,
-                  inch_style: str = "decimal", title_fields: dict | None = None, canvas=None) -> dict:
-    """Draw a dimensioned sheet for `part`. Returns the true view placement and printed texts."""
+                  inch_style: str = "decimal", title_fields: dict | None = None, canvas=None, grid_dpi: int | None = None) -> dict:
+    """Draw a dimensioned sheet for `part`. Returns the true view placement and printed texts.
+    grid_dpi: round every sheet coordinate to that device grid, like AutoCAD's plotter-style PDF export."""
     from reportlab.pdfgen import canvas as rl_canvas
 
     own = canvas is None
@@ -158,7 +168,7 @@ def draw_part_pdf(part: Part, path: str | Path, *, sheet=(297.0, 210.0), origin=
     if ctm_scale != 1.0:
         c.scale(ctm_scale, ctm_scale)
     k = drawing_scale * mm_per_unit(part.units)
-    pen = _Pen(c, origin, k, ctm_scale)
+    pen = _Pen(c, origin, k, ctm_scale, 25.4 / grid_dpi if grid_dpi else None)
     u = part.units
     F = lambda v: fmt(v, u, inch_style)  # noqa: E731
     printed: list[dict] = []
@@ -170,7 +180,7 @@ def draw_part_pdf(part: Part, path: str | Path, *, sheet=(297.0, 210.0), origin=
     # border and title block
     pen.width(0.7)
     W, H = sheet
-    c.rect(*pen.P(10, 10), (W - 20) * PT / pen.s, (H - 20) * PT / pen.s)
+    pen.rect(10, 10, W - 20, H - 20)
     tb = title_fields or {}
     rows = [
         ("Company", tb.get("company", "Eisen test sheet")), ("Title", tb.get("title", part.part.name or "Part")),
@@ -184,7 +194,7 @@ def draw_part_pdf(part: Part, path: str | Path, *, sheet=(297.0, 210.0), origin=
     for i, (label, value) in enumerate(rows):
         col, row = i % 2, i // 2
         cx, cy = x0 + col * cw, y0 + (3 - row) * rh
-        c.rect(*pen.P(cx, cy), cw * PT / pen.s, rh * PT / pen.s)
+        pen.rect(cx, cy, cw, rh)
         pen.text(cx + 1.5, cy + rh - 2.6, label, size=1.8, anchor="left")
         say(cx + 1.5, cy + 1.6, value, f"title:{label}", size=3.2, anchor="left")
 

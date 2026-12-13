@@ -85,21 +85,67 @@ def _mismatch_severity(owner: str, strict: set[str]) -> str:
     return "block" if owner in strict else "review"
 
 
+SHEET_FLOOR_MM = 0.01  # no drawn line is trusted to sit closer than this on a PDF sheet, whatever the export
+
+
+def _nearest_offsets(pts: np.ndarray, nrm: np.ndarray, allg) -> np.ndarray:
+    """Signed distance along each point's normal to the nearest drawn line."""
+    ends = shapely.get_coordinates(shapely.shortest_line(shapely.points(pts), allg)).reshape(-1, 2, 2)[:, 1]
+    return np.sum((ends - pts) * nrm, axis=1)
+
+
+def _fit_vector_view(view: View, outline: Contour, allg, step: float, floor: float, max_start: float):
+    """Fit the placement (shift, uniform scale, rotation) to the drawn outline, iterating to the nearest
+    drawn lines. Returns the fitted view, or None when the outline is too far from any line to start
+    (a wrong placement, not an imprecise one)."""
+    cur = view
+    for i in range(5):
+        pts = outline.transformed(to_sheet_fn(cur)).sample(step)
+        nrm, near_corner = _normals(pts, guard=2 * step)
+        sel = ~near_corner
+        if sel.sum() < 12:
+            return None
+        r = _nearest_offsets(pts[sel], nrm[sel], allg)
+        if i == 0 and float(np.median(np.abs(r))) > max_start:
+            return None
+        cur, shift, _ = _fit_view(cur, pts[sel], nrm[sel], r, floor)
+        if shift < floor / 20:
+            break
+    return cur
+
+
 def vector_crosscheck(part: Part, outline: Contour, cuts: list[Contour], page: Page, view: View,
                       tol_mm: float = 0.05, strict: set[str] | None = None) -> tuple[list[Finding], dict]:
-    """strict: features whose values are not all printed, so the drawing is their only evidence."""
+    """strict: features whose values are not all printed, so the drawing is their only evidence.
+
+    The tolerance is the larger of tol_mm on the part and the precision of the sheet itself: a drawn
+    line is no closer to its true place than the grid the PDF's coordinates are rounded to (or
+    SHEET_FLOOR_MM). At 1:7.4 on a 600 dpi export that is 0.31 mm on the part, and asking for 0.05 mm
+    would fail every correct reading. Before measuring, the placement is fitted to the drawn outline,
+    so a hand-measured origin and scale do not count against the features."""
     strict = strict or set()
     findings: list[Finding] = []
-    k = view.scale
     unit_mm = mm_per_unit(part.units)
-    sheet_per_mm = k / unit_mm  # sheet units per millimetre on the part
-    to_sheet = to_sheet_fn(view)
+    sheet_per_mm = view.scale / unit_mm  # sheet units per millimetre on the part
+    grid = page.coordinate_grid
+    # a drawn point is up to a grid step from its true place, and so is the outline the placement is fitted to
+    tol_sheet = max(tol_mm * sheet_per_mm, 2 * (grid or 0.0), SHEET_FLOOR_MM)
+    tol_part = tol_sheet / sheet_per_mm  # mm on the part
     contours = [outline] + cuts
-    placed = [ct.transformed(to_sheet) for ct in contours]
+    placed = [ct.transformed(to_sheet_fn(view)) for ct in contours]
 
     bx0, by0, bx1, by1 = placed[0].bbox()
-    margin = 2.0 + 0.05 * max(bx1 - bx0, by1 - by0)
+    size = max(bx1 - bx0, by1 - by0)
+    margin = 2.0 + 0.05 * size
     area = shapely.box(bx0 - margin, by0 - margin, bx1 + margin, by1 + margin)
+
+    stats: dict = {"tolerance_mm": round(tol_part, 4), "tolerance_sheet_mm": round(tol_sheet, 4), "features": {}}
+    if grid:
+        stats["coordinate_grid_sheet_mm"] = round(grid, 5)
+    if tol_part > tol_mm * 1.0001:
+        why = (f"the drawing's coordinates are rounded to {grid:.4f} mm on the sheet, so two grid steps" if grid and tol_sheet <= 2 * grid * 1.0001
+               else f"no drawn line is placed closer than {SHEET_FLOOR_MM} mm on the sheet")
+        stats["tolerance_reason"] = f"{why} are {tol_part:.3f} mm on the part at this scale"
 
     prims = [p for p in [*page.lines, *page.arcs, *page.curves] if p.style.stroke and not p.style.dashed]
     geoms = [_prim_geom(p) for p in prims]
@@ -109,20 +155,45 @@ def vector_crosscheck(part: Part, outline: Contour, cuts: list[Contour], page: P
     if not prims:
         findings.append(Finding("review", "NOTHING_DRAWN_HERE",
                                 "No solid drawn lines near where source.view places the part. Check origin, scale and rotation.", []))
-        return findings, {"tolerance_mm": tol_mm, "features": {}}
+        return findings, stats
 
     allg = shapely.MultiLineString([g for g in geoms if not g.is_empty])
-    stats: dict = {"tolerance_mm": tol_mm, "features": {}}
     step = max(0.05, min(0.25, 0.25 * sheet_per_mm))
+
+    # ---- placement: fit source.view to the drawn outline ----
+    fitted = _fit_vector_view(view, outline, allg, step, floor=tol_sheet / 2, max_start=max(10 * tol_sheet, 0.02 * size))
+    if fitted is not None:
+        fpl = outline.transformed(to_sheet_fn(fitted))
+        fpts = fpl.sample(step)
+        fdev = shapely.distance(shapely.points(fpts), allg)
+        scale_change = fitted.scale / view.scale - 1
+        ref = outline.sample(None)  # the same part points, placed both ways
+        moved = float(np.max(np.linalg.norm(to_sheet_fn(fitted)(ref) - to_sheet_fn(view)(ref), axis=1)))
+        # a correction, not a search: a placement further off than this is wrong, and is reported as such
+        small = moved <= max(10 * tol_sheet, 0.005 * size)
+        if small and np.mean(fdev <= tol_sheet) >= 0.95 and abs(scale_change) <= 0.02:
+            sv = {"origin": [round(fitted.origin[0], 4), round(fitted.origin[1], 4)], "scale": round(fitted.scale, 7),
+                  "rotation": round(fitted.rotation, 4)}
+            stats["placement_fit"] = {"largest_shift_mm": round(moved / sheet_per_mm, 4), "scale_change": round(scale_change, 6),
+                                      "fitted_view": sv}
+            if moved > tol_sheet / 2:
+                findings.append(Finding(
+                    "info", "PLACEMENT_REFINED",
+                    f"source.view was {moved / sheet_per_mm:.3f} mm (on the part) off the drawn outline; the comparison used the "
+                    f"view fitted to it: {json.dumps(sv)}" + (f" (scale {scale_change:+.3%})" if abs(scale_change) > 1e-4 else "")
+                    + ". Put it in source.view to keep it.", ["outline"]))
+            view = fitted
+            sheet_per_mm = view.scale / unit_mm
+            placed = [ct.transformed(to_sheet_fn(view)) for ct in contours]
+
     bad = []
     matched_widths: list[float] = []
-    tol_sheet = tol_mm * sheet_per_mm
     for ct, pl in zip(contours, placed):
         pts = pl.sample(step)
         d = shapely.distance(shapely.points(pts), allg)
         dev_mm = d / sheet_per_mm
         mx, med = float(dev_mm.max()), float(np.median(dev_mm))
-        ok = mx <= tol_mm
+        ok = mx <= tol_part
         stats["features"][ct.owner] = {"max_dev_mm": round(mx, 4), "median_dev_mm": round(med, 4), "ok": ok}
         if not ok:
             worst = pts[int(np.argmax(d))]
@@ -135,12 +206,13 @@ def vector_crosscheck(part: Part, outline: Contour, cuts: list[Contour], page: P
                 near += [p.style.width for p, g in zip(prims, geoms) if g.distance(pt) <= max(tol_sheet, 0.01)]
             matched_widths = near
 
+    tol_note = f"tolerance {tol_part:.3g} mm" + (f": {stats['tolerance_reason']}" if "tolerance_reason" in stats else "")
     if bad and len(bad) == len(contours):
         findings.append(Finding(
             "block", "PLACEMENT_MISMATCH",
             "None of the features line up with the drawn lines (worst " + ", ".join(f"{o} {m:.2f} mm" for o, m, _, _ in bad[:4])
-            + "). The view placement (origin, scale, rotation) or the units are probably wrong, so nothing was verified. "
-            "Fix source.view; if the drawing is not to scale, remove source.view and tell the user.", [b[0] for b in bad]))
+            + f"; {tol_note}). The view placement (origin, scale, rotation) or the units are probably wrong, so nothing was "
+            "verified. Fix source.view; if the drawing is not to scale, remove source.view and tell the user.", [b[0] for b in bad]))
         return findings, stats
     for owner, mx, med, wp in bad:
         if owner in strict:
@@ -150,7 +222,7 @@ def vector_crosscheck(part: Part, outline: Contour, cuts: list[Contour], page: P
             why = "All its values are printed: check them. If the drawing is not to scale, the printed values govern; tell the user."
         findings.append(Finding(
             _mismatch_severity(owner, strict), "DRAWN_MISMATCH",
-            f"{owner}: the drawn lines are up to {mx:.3f} mm from the reading (median {med:.3f} mm, tolerance {tol_mm} mm), "
+            f"{owner}: the drawn lines are up to {mx:.3f} mm from the reading (median {med:.3f} mm, {tol_note}), "
             f"worst near part ({wp[0]:.2f}, {wp[1]:.2f}). {why}", [owner]))
 
     # ---- coverage: drawn solid lines inside the part that no feature explains ----
@@ -162,6 +234,13 @@ def vector_crosscheck(part: Part, outline: Contour, cuts: list[Contour], page: P
     poly = shapely.Polygon(placed[0].sample(step)).buffer(tol_sheet + 0.02)
     feat = shapely.MultiLineString([_contour_geom(pl, step / 2) for pl in placed])
     cov_tol = max(4 * tol_sheet, 0.1)
+    # centre marks, centre lines and extension lines run through a feature's centre (often solid, and drawn
+    # thicker than the outline): they explain themselves
+    to_sheet = to_sheet_fn(view)
+    centres = [(c.x, c.y) for c in part.cutouts if c.type in ("circle", "slot", "rect")]
+    ox0, oy0, ox1, oy1 = outline.bbox()
+    centres.append(((ox0 + ox1) / 2, (oy0 + oy1) / 2))
+    centres = to_sheet(np.array(centres, dtype=float))
     flagged = []
     for i, (p, g) in enumerate(zip(prims, geoms)):
         if i in short or not g.intersects(poly):
@@ -173,6 +252,11 @@ def vector_crosscheck(part: Part, outline: Contour, cuts: list[Contour], page: P
             for e in _endpoints(p) for bx in arrow_boxes
         ):
             continue  # a dimension line ending in an arrowhead
+        if isinstance(p, Line) and p.length() > 0:
+            ux, uy = (p.x2 - p.x1) / p.length(), (p.y2 - p.y1) / p.length()
+            off = np.abs((centres[:, 0] - p.x1) * uy - (centres[:, 1] - p.y1) * ux)
+            if off.min() <= max(2 * tol_sheet, 0.02):
+                continue  # through a feature's centre
         pts = _sample_geom(g, step)
         inside = shapely.contains_xy(poly, pts[:, 0], pts[:, 1])
         if not inside.any():
@@ -192,8 +276,8 @@ def vector_crosscheck(part: Part, outline: Contour, cuts: list[Contour], page: P
     stats["unexplained"] = []
     back = from_sheet_fn(view)
     for cl in clusters:
-        u = shapely.union_all([e for _, e in cl]).envelope
-        x0, y0, x1, y1 = u.bounds
+        b = np.array([e.bounds for _, e in cl])  # (a union of zero-width envelopes is empty)
+        x0, y0, x1, y1 = b[:, 0].min(), b[:, 1].min(), b[:, 2].max(), b[:, 3].max()
         corners = back(np.array([[x0, y0], [x1, y1]]))
         cx, cy = corners.mean(axis=0)
         size = np.abs(corners[1] - corners[0])
@@ -303,7 +387,10 @@ def _fit_view(view: View, q: np.ndarray, nrm: np.ndarray, r: np.ndarray, floor: 
         sol = np.linalg.lstsq(A[keep], r[keep], rcond=1e-9)[0]
         e = r - A @ sol
         mad = float(np.median(np.abs(e[keep] - np.median(e[keep]))))
-        keep = np.abs(e) <= max(3 * 1.4826 * mad, floor)
+        nxt = np.abs(e) <= max(3 * 1.4826 * mad, floor)
+        if nxt.sum() < 4:
+            break
+        keep = nxt
     dx, dy, ds, dth = (float(v) for v in sol)
     shift = np.column_stack([dx + ds * rel[:, 0] - dth * rel[:, 1], dy + ds * rel[:, 1] + dth * rel[:, 0]])
     ox, oy = view.origin

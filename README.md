@@ -334,7 +334,10 @@ must equal its calculation. Callout counts such as `4×Ø6.6` must match the num
 cite them.
 
 **Against the drawn geometry (vector PDFs).** Each feature, placed on the sheet, must lie within
-0.05 mm of the drawn lines. Every thick line inside the part must belong to some feature, so a hole
+0.05 mm of the drawn lines, or within what the sheet can show when that is coarser: many AutoCAD
+exports round every coordinate to a 600 dpi grid (0.042 mm on the sheet), so at 1:7.4 the drawing
+is only good to about 0.6 mm on the part. The placement is first fitted to the drawn outline, so a
+hand-measured origin and scale do not count against the features. Every thick line inside the part must belong to some feature, so a hole
 the reading missed is reported. Features with any value that was not printed are held to this
 strictly: a mismatch blocks.
 

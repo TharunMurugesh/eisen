@@ -14,7 +14,7 @@ import hashlib
 import math
 import threading
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -121,6 +121,39 @@ class Page:
     @property
     def has_vectors(self) -> bool:
         return bool(self.lines or self.arcs or self.curves)
+
+    @cached_property
+    def coordinate_grid(self) -> float | None:
+        """The step the page's coordinates are rounded to, in sheet units, or None if they are exact.
+
+        Plotter-style PDF exports (AutoCAD's "DWG To PDF" among them) round every coordinate to a
+        device grid, often 600 dpi: 0.0423 mm on the sheet, so the drawn geometry is no more precise
+        than that. Found from line end points: differences between coordinates are whole multiples
+        of the grid. The coarsest grid that fits is the true one."""
+        if self.units != "mm" or len(self.lines) < 20:
+            return None
+        rng = np.random.default_rng(0)
+        axes = []
+        for coords in ([v for ln in self.lines for v in (ln.x1, ln.x2)], [v for ln in self.lines for v in (ln.y1, ln.y2)]):
+            c = np.unique(np.round(np.asarray(coords), 6))
+            if len(c) < 10:
+                return None
+            if len(c) > 4000:
+                c = rng.choice(c, 4000, replace=False)
+            axes.append(c - c[0])
+        # device resolutions; 254 and 1016 dpi are left out because they are round millimetres (0.1, 0.025 mm),
+        # the grid an exact drawing dimensioned in round numbers is on anyway
+        for dpi in (72, 100, 150, 200, 300, 360, 400, 600, 720, 1200, 2400, 4800):
+            step = 25.4 / dpi
+            fits = True
+            for d in axes:
+                f = np.mod(d / step, 1.0)
+                if np.mean(np.minimum(f, 1.0 - f) < 0.06) < 0.9:  # an exact drawing scores about 0.12
+                    fits = False
+                    break
+            if fits:
+                return step
+        return None
 
     def text_by_id(self, tid: str) -> Text | None:
         for t in self.texts:
