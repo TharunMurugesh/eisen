@@ -27,7 +27,7 @@ from . import __version__
 from .dxf import PROFILES, dxf_filename, write_dxf
 from .geometry import part_contours, to_sheet_fn
 from .report import part_report_md, write_job_csv
-from .schema import Part
+from .schema import Part, PartInfo
 from .sheet import DRAWING_EXTENSIONS, Arc, Line, Render, load_sheet, render, sheet_format, width_histogram
 from .units import scale_hints, unit_hints
 from .validate import check_part as run_checks
@@ -57,7 +57,9 @@ For each drawing:
 6. overlay_part(part_ref=...): look at the red reading over the drawing.
 7. export_dxf(part_ref=...): writes the DXF, the MDF JSON and a review report, then verifies the DXF. Tell the user what is left
    to review: a person approves every part before it is cut. Send the whole part again only after changing it.
-Several drawings or pages: repeat per part, then write_job_file with the exported .mdf.json files.
+One drawn shape for several items of the parts list (one view, "ITEM 4 & 5"): read it once, then export_dxf with items, one
+part block per item with only what differs (id, material, thickness, quantity, mass). Several drawings or pages: repeat per part,
+then write_job_file with the exported .mdf.json files.
 Sheet coordinates: origin at the sheet's lower-left corner, y up; millimetres for PDFs, pixels for images.
 """
 
@@ -390,21 +392,20 @@ def _default_out_dir(part: Part) -> Path:
     return Path.cwd() / "eisen_out"
 
 
-@_tool(structured_output=False)
-def export_dxf(part: Part | None = None, part_ref: str | None = None, out_dir: str | None = None, profile: str = "default") -> str:
-    """Write the nesting DXF (AutoCAD 2000 ASCII unless the profile says otherwise), the part as .mdf.json and a review report
-    (.report.md), and verify the DXF by reading it back. Refuses while any issue blocks. Give the part_ref check_part returned
-    (its check is reused) or the part (checked here). Profiles: default, r12, circles-as-polylines."""
-    if profile not in PROFILES:
-        raise ValueError(f"Unknown profile '{profile}'. Choose one of: {', '.join(PROFILES)}")
-    part, report = _resolve(part, part_ref)
-    drawn = report.summary.get("drawing") if report is not None else None
-    if report is None or (drawn and _drawing_changed(drawn)):
-        report = run_checks(part)
+def _with_item(part: Part, item: PartInfo) -> Part:
+    """The part as one item of several that share its shape: the item's fields override the part block's,
+    and its evidence is added to the part block's, key by key."""
+    given = item.model_dump(exclude_unset=True)
+    info = part.part.model_dump()
+    info.update({k: v for k, v in given.items() if k != "evidence"})
+    info["evidence"] = {**part.part.model_dump()["evidence"], **given.get("evidence", {})}
+    return part.model_copy(update={"part": PartInfo.model_validate(info)})
+
+
+def _export_one(part: Part, report, out_dir: str | None, profile: str) -> dict:
     d = report.as_dict(group_over=3)
     if not report.ok_to_export:
-        return json.dumps({"exported": False, "reason": "blocking issues", "blocking": [i for i in d["issues"] if i["severity"] == "block"]},
-                          indent=1, ensure_ascii=False)
+        return {"exported": False, "reason": "blocking issues", "blocking": [i for i in d["issues"] if i["severity"] == "block"]}
     outline, cuts = contours_for_export(part)
     out = Path(out_dir).expanduser().resolve() if out_dir else _default_out_dir(part)
     fallback = Path(part.source.file).stem if part.source and part.source.file else "part"
@@ -420,14 +421,40 @@ def export_dxf(part: Part | None = None, part_ref: str | None = None, out_dir: s
     report_path.write_text(part_report_md(part, report, verification, dxf_path.name), encoding="utf-8")
     (out / f"{stem}.export.json").write_text(json.dumps({"counts": d["counts"], "dxf_ok": verification["ok"],
                                                           "profile": profile, "summary": d["summary"]}, indent=1), encoding="utf-8")
-    return json.dumps({
+    return {
         "exported": True,
         "dxf": str(dxf_path), "mdf_json": str(mdf_path), "report": str(report_path),
         "dxf_verified": verification["ok"],
         "failed_dxf_checks": [c for c in verification["checks"] if not c["ok"]],
         "to_review": [f"{i['code']}: {i['message']}" for i in d["issues"] if i["severity"] == "review"],
-        "note": "A person must approve this part before it is cut.",
-    }, indent=1, ensure_ascii=False)
+    }
+
+
+@_tool(structured_output=False)
+def export_dxf(part: Part | None = None, part_ref: str | None = None, out_dir: str | None = None, profile: str = "default",
+               items: list[PartInfo] | None = None) -> str:
+    """Write the nesting DXF (AutoCAD 2000 ASCII unless the profile says otherwise), the part as .mdf.json and a review report
+    (.report.md), and verify the DXF by reading it back. Refuses while any issue blocks. Give the part_ref check_part returned
+    (its check is reused) or the part (checked here). Profiles: default, r12, circles-as-polylines.
+    items: when one drawn shape is several items of the parts list (say the same plate in steel and in rubber), one part block
+    per item, with only what differs (id, material, thickness, quantity, mass, and their evidence). Each is checked and
+    exported as a part of its own."""
+    if profile not in PROFILES:
+        raise ValueError(f"Unknown profile '{profile}'. Choose one of: {', '.join(PROFILES)}")
+    part, report = _resolve(part, part_ref)
+    note = "A person must approve this part before it is cut."
+    if not items:
+        drawn = report.summary.get("drawing") if report is not None else None
+        if report is None or (drawn and _drawing_changed(drawn)):
+            report = run_checks(part)
+        return json.dumps({**_export_one(part, report, out_dir, profile), "note": note}, indent=1, ensure_ascii=False)
+    variants = [_with_item(part, it) for it in items]
+    names = [dxf_filename(v) for v in variants]
+    clash = sorted({n for n in names if names.count(n) > 1})
+    if clash:
+        raise ValueError(f"Two items would write the same file ({', '.join(clash)}): give each item its own id, material or thickness")
+    results = [{"item": v.part.id, **_export_one(v, run_checks(v), out_dir, profile)} for v in variants]
+    return json.dumps({"items": results, "note": "A person must approve each part before it is cut."}, indent=1, ensure_ascii=False)
 
 
 @_tool(structured_output=False)

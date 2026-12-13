@@ -322,7 +322,7 @@ an installation choice. Use hosted models only for drawings the customer allows 
 | 4 | | The model writes the part JSON. Each value cites a text id (`printed`), a calculation from printed values (`derived`), a stated rule (`assumed`) or a measurement (`scaled`). |
 | 5 | `check_part` | Runs every check and returns blocking problems, items to review and information, and a `part_ref`. |
 | 6 | `overlay_part` | Draws the reading in red over the drawing. Takes the `part_ref`, so the part is not sent again. |
-| 7 | `export_dxf` | Writes the DXF, a copy of the part JSON and the approval report from the `part_ref`, reusing its check. It refuses while anything blocks. |
+| 7 | `export_dxf` | Writes the DXF, a copy of the part JSON and the approval report from the `part_ref`, reusing its check. It refuses while anything blocks. When one drawn shape is several items (the same plate in steel and in rubber), `items` exports each as a part of its own. |
 | 8 | `write_job_file` | Writes one CSV for a batch, grouped by material and thickness for nesting. |
 
 `uv run eisen schema` prints the JSON schema of the part format.

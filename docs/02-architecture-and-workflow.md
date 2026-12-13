@@ -199,7 +199,7 @@ flowchart LR
 | `get_geometry` | Path, page, region, filters | Lines, arcs, circles with ids, width and dash flag, thickest first | None |
 | `check_part` | MDF part | Issues by severity, check statistics, a `part_ref` | Remembers the part and its check for the session |
 | `overlay_part` | MDF part or `part_ref` | The reading drawn in red over the drawing | None |
-| `export_dxf` | MDF part or `part_ref`, folder, profile | Paths, DXF verification, items to review | Writes DXF, MDF JSON, report, export record; refuses while anything blocks |
+| `export_dxf` | MDF part or `part_ref`, folder, profile, optional `items` (one part block per item that shares the shape) | Paths, DXF verification, items to review (per item) | Writes DXF, MDF JSON, report, export record; refuses while anything blocks |
 | `write_job_file` | Exported `.mdf.json` files, CSV path | Rows, groups by material and thickness, problems | Writes the job CSV |
 
 The server also sends **workflow instructions** (how to read, place, cite evidence and check) at connection, and offers the `read_drawing` prompt. Clients that show server instructions to the model, and `eisen-agent`, use them as the system prompt.

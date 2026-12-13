@@ -93,6 +93,24 @@ def test_checked_part_is_referenced_not_resent(mp_reading, tmp_path):
     assert res.is_error and "check_part" in texts(res)[0]
 
 
+def test_one_shape_exported_as_several_items(mp_reading, tmp_path):
+    ref = json.loads(texts(call("check_part", {"part": mp_reading}))[0])["part_ref"]
+    items = [{"id": "ITEM-4", "quantity": 1},
+             {"id": "ITEM-5", "material": "RUBBER", "thickness": 3, "quantity": 1, "declared_mass_kg": None,
+              "evidence": {"material": {"source": "assumed", "rule": "from the parts list, item 5"},
+                           "thickness": {"source": "assumed", "rule": "from the parts list, item 5"}}}]
+    out = json.loads(texts(call("export_dxf", {"part_ref": ref, "items": items, "out_dir": str(tmp_path)}))[0])
+    steel, rubber = out["items"]
+    assert steel["exported"] and rubber["exported"]
+    assert Path(steel["dxf"]).name == "ITEM-4_S235JR_5mm.dxf" and Path(rubber["dxf"]).name == "ITEM-5_RUBBER_3mm.dxf"
+    assert any(r.startswith("ASSUMED") for r in rubber["to_review"])
+    job = json.loads(texts(call("write_job_file", {"part_files": [steel["mdf_json"], rubber["mdf_json"]],
+                                                    "out_path": str(tmp_path / "job.csv")}))[0])
+    assert job["rows"] == 2 and len(job["groups_by_material_and_thickness"]) == 2
+    res = call("export_dxf", {"part_ref": ref, "items": [{"id": "X"}, {"id": "X"}], "out_dir": str(tmp_path)})
+    assert res.is_error and "same file" in texts(res)[0]
+
+
 def test_job_leaves_out_what_was_not_exported(mp_reading, tmp_path):
     """A job must only name DXFs that exist and passed the checks; duplicates would be cut twice."""
     out = json.loads(texts(call("export_dxf", {"part": mp_reading, "out_dir": str(tmp_path)}))[0])
