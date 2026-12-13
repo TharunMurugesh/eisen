@@ -3,158 +3,163 @@
 | Field | Value |
 | --- | --- |
 | Document ID | EISEN-SDD-001 |
-| Version | 0.2 (draft) |
-| Date | 2026-12-11 |
+| Version | 0.3 (draft) |
+| Date | 2026-12-13 |
 | Owner | @Tharun |
-| Related | [Requirements specification](01-requirements-specification.md) (EISEN-SRS-001) · [Architecture and workflow](02-architecture-and-workflow.md) (EISEN-SAD-001) |
+| Related | [Requirements specification](01-requirements-specification.md) (EISEN-SRS-001) · [Architecture and workflow](02-architecture-and-workflow.md) (EISEN-SAD-001) · [README](../README.md) (setup per model) |
+
+**Changes in 0.3.** Version 0.2 designed a pipeline of trained models and a constraint solver. Version 0.3 describes what was built: a general LLM reads the drawing through Eisen's tools, and evidence checks take the solver's place for flat parts. Any model can read, hosted or local. Inch drawings, images, multi-page PDFs and batches are in scope. The trained models, unfolding and the review workstation stay in the design as later phases.
 
 ## Summary
 
-The system reads a customer's sheet metal drawing, usually one that already shows a dimensioned flat pattern, and redraws that profile as a verified DXF (AutoCAD 2000 format) ready for nesting. When the drawing does not fully determine the part, it stops and asks a person. Unfolding formed views is a secondary path, for drawings without a flat view.
+The system reads a customer's sheet metal drawing, usually one that already shows a dimensioned flat pattern, and redraws that profile as a verified DXF (AutoCAD 2000 format) ready for nesting. When the drawing does not fully determine the part, it stops and asks a person.
 
-The core principle is that **models read and deterministic geometry decides**. The proprietary model never outputs a coordinate. It labels and links what is on the drawing, and a constraint solver must reproduce every printed dimension exactly before anything is released.
+The core principle is unchanged: **models read and deterministic geometry decides**. What changed is the model. Instead of small in-house models that label primitives, a general language model reads the whole drawing with Eisen's tools and writes the part description. It never gets the last word. Every value it writes cites its evidence, and the checks prove that evidence against the printed text and the drawn geometry. A DXF exists only when nothing blocks.
 
-The code is not the moat: every component has an open-source or commercial equivalent. The defensible assets are:
+Because the reader sits behind an open protocol (MCP), the model is a choice, not a dependency:
 
-1. A labelled corpus of real drawings paired with approved flat patterns
-2. Encoded shop knowledge: bend tables, drafting conventions, tooling limits
-3. A correction loop that turns every operator fix into training data
+- **Claude or another hosted model** through any MCP client: the strongest readers, but the drawing leaves the machine.
+- **A local model** through LM Studio, or through `eisen-agent` with Ollama, llama.cpp or vLLM: the drawing stays on the machine.
 
-The proprietary model is trained from these three, so the design builds them first. This is a research project built only from open-source tools and in-house models. Its deliverable is a working pipeline plus measured results on drawings it has never seen.
+The defensible assets are the same as in 0.2, and the LLM reader helps build them:
+
+1. A corpus of real drawings paired with approved part descriptions. Each approved MDF reading links printed texts to features, which is labelled data.
+2. Encoded shop knowledge: nester profiles now; bend tables, drafting conventions and tooling limits later.
+3. A correction loop that turns every operator fix into training data (planned).
 
 ## Scope and requirements
 
-Version 1 reads vector PDFs exported from CAD that include a dimensioned flat view, which covers most incoming drawings: one part per sheet, millimetres. It outputs one DXF per part, with layers mapped to your nesting software.
+Version 0.1 reads vector PDFs and raster images of flat parts, in millimetres or inches, one part per page, singly or in batches. It outputs one DXF per part, with layers mapped to the nesting software. Full requirements, with status, are in the [requirements specification](01-requirements-specification.md).
 
-**Inputs by release**
+**Inputs**
 
-1. v1: vector PDF from CAD, single part, first- or third-angle projection
-2. v2: customer DXF/DWG of the 2D drawing. This is often easier than PDF because the geometry is exact.
-3. v3: scans and phone photos, which carry the most risk
+1. Built: vector PDF from CAD (exact text and geometry; the checks are strongest here)
+2. Built: raster images and scans (the model reads by eye; the checks compare with the ink)
+3. Planned: customer DXF/DWG of the 2D drawing (v2)
 
 **Outputs**
 
-- DXF per part (AutoCAD 2000 DXF, AC1015, ASCII, mm; R2010 or R12 selectable per nester). Closed outer contour plus inner contours on the cut layer, bend lines up and down on separate layers, and part ID on an etch layer.
-- A job file (part, material, thickness, quantity) for the nesting software to import
-- A report for each part: every derived dimension with its arithmetic, every assumption, and every manufacturability warning
+- DXF per part (AutoCAD 2000 DXF, AC1015, ASCII, mm or inch; R12 selectable). Closed outer contour on `CUT_OUTER`, cutouts on `CUT_INNER`, optional part id on `ETCH`. Bend layers come with unfolding.
+- The MDF JSON part description, with evidence for every value
+- A report for each part: every value with its source and arithmetic, every assumption, every item to review, and the DXF checks
+- A job file (part, revision, material, thickness, units, quantity, DXF) for a batch
 - No DWG output. AutoCAD opens the DXF natively, and a customer who needs DWG can save it from AutoCAD.
 
-**Success metrics** (targets to recalibrate after the baseline in phase 0)
+**Success metrics** (measured per model; targets to recalibrate after the first gate-set run)
 
 | Metric | Target | Why it matters |
 | --- | --- | --- |
-| Silent errors: a wrong blank released without a flag | 0 on the gate set | One scrapped batch costs more than the tool saves in a month |
-| Automation rate: approved with no edit | 60% in v1, 80% in v2, on drawings in scope | Sets the labour saved |
+| Silent errors: a wrong blank exported without a flag | 0 on the gate set | One scrapped batch costs more than the tool saves in a month |
+| Automation rate: approved with no edit | 60% on drawings in scope | Sets the labour saved, and decides which models are good enough |
 | Blank size versus approved DXF | within 0.1 mm | Nesting and fit-up tolerance |
 | Hole position versus approved DXF | within 0.05 mm | Assembly fit |
 | Operator review time | under 2 min per part | Must beat manual CAD by a wide margin |
-| Processing time | under 60 s per drawing | Batch jobs finish within a shift |
 
-**Not in v1:** 3D model output, assemblies and weldments, rolled and formed parts (cones, roll forming), hems, louvers and other formed features, nesting itself (handed to your existing nester), and quoting.
+**Not in v0.1:** bends and unfolding, 3D model output, assemblies and weldments, rolled and formed parts, nesting itself (handed to the existing nester), quoting, and approval records.
 
 ## Architecture overview
 
-&#91;embedded content: pipeline · 6 stages, 1 gate, review loop\]
+```mermaid
+flowchart TB
+    d["Drawing<br/>PDF / image"] --> t["Eisen tools<br/>open · text with ids · geometry · zoom"]
+    t <--> m["Reading model<br/>(any: hosted or local)"]
+    m --> r["MDF reading<br/>every value with evidence"]
+    r --> c{"Checks<br/>text · arithmetic · drawn geometry ·<br/>plausibility · mass"}
+    c -- "block" --> m
+    c -- "nothing blocks" --> w["Write + verify DXF<br/>MDF JSON · report"]
+    w --> p["Person approves"]
+    p -- "correction" --> m
+    p -- "approve" --> n(["Nester"])
+```
 
-Drawings with a flat view go straight down the centre. Formed-only drawings detour through Unfold. Anything the solver cannot fully determine goes to a person, and every fix they make feeds the corpus that trains the reader.
+The model loops between the tools and the checks until nothing blocks, asking the user for anything the drawing does not say. The export tool runs every check again, so no model can write a DXF that fails them.
 
-## Part IR: the shared data model
+## MDF: the shared data model
 
-Every stage reads and writes one versioned JSON record of the part, called the Part IR. **Every number in it says where it came from.** That one rule makes review fast, makes errors traceable, and turns each approved part into training data.
-
-The part is a graph of flat faces joined by bends, not a base with flanges. This generalises the v0.1 engine to any bend tree.
+Every tool reads or writes one JSON record of the part, the MDF part description (called Part IR in 0.2). **Every number in it says where it came from.** That one rule makes review fast, makes errors traceable, and turns each approved part into training data. The field-level definition is in the [architecture document, §8.1](02-architecture-and-workflow.md#81-mdf-part-description); `eisen schema` prints the JSON Schema.
 
 | Entity | Key fields |
 | --- | --- |
-| Part | material, thickness, grain direction, quantity, units, general tolerance, projection angle |
-| Face | 2D outline in its own plane, ID, parent face |
-| Bend | the two faces it joins, angle, direction (up or down), inner radius, K-factor or bend-deduction source, relief type |
-| Feature | type (hole, slot, cutout, countersink, PEM insert, extrusion), face, position, size |
-| Dimension | value, tolerance, kind (linear, angular, radius, diameter), referenced entities, convention (outside, inside, mold line, centreline), **source**, derivation, confidence, region on the drawing |
-| Note | free text plus parsed meaning (finish, deburr, "all bends R1", "TYP") |
-| Issue | severity (block, review, info), message, linked entities |
+| Part | units (mm or in), id, name, revision, material, thickness, quantity, general tolerance, printed mass |
+| Outline | rectangle with corner radius, or a closed profile of lines and arcs |
+| Cutout | circle, slot (centre-to-centre or overall length), rectangle with corner radius and angle, or a closed profile |
+| Evidence | per value: source, text id or text, calculation, rule |
+| Source | drawing file, page, and the view (origin, scale, rotation) that places the part on the sheet |
 
-A dimension's **source** is one of four values:
+A value's **source** is one of four:
 
-- **printed**: read from the drawing
-- **derived**: solved from other dimensions, stored with the arithmetic (for example "250 − 2 × 40")
-- **assumed**: a shop default or convention, always flagged for review
-- **scaled**: measured from the drawn geometry, used only as a cross-check and never for production unless a person approves it
+- **printed**: read from the drawing, citing the text id from `get_text` (or the text, where there is no text layer)
+- **derived**: arithmetic on printed numbers, stored with the calculation (for example "120 − 15")
+- **assumed**: not on the drawing, inferred by a stated rule (for example symmetry about a drawn centre line); always reviewed
+- **scaled**: measured from the drawn geometry; needs a person's approval
 
-Issues are never deleted. A resolved issue keeps a record of who resolved it and how.
+Planned for 0.2 of the format: bends and faces for formed parts (the 0.2 design's face graph), and an approval block.
 
 ## Stage designs
 
-Interpretation (stage 2) and dimension inference (stage 3) hold almost all of the technical risk. The other stages are well-understood engineering.
+### 1. Ingestion (`sheet.py`)
 
-**Most drawings arrive with a dimensioned flat pattern.** The main job is to rebuild that 2D profile exactly, not to unfold a formed part. Interpretation therefore starts by classifying the drawing.
+This stage reduces any input to primitives, served to the model through the tools.
 
-| Drawing type | Share | Route |
+- **Vector PDF:** pdfminer.six for paths and text, with line widths scaled by the transformation matrix; Bézier curves fitted to exact arcs; text items with stable ids (`p1:T12`); dash flags. pypdfium2 renders previews and crops.
+- **Images:** loaded with Pillow; sheet coordinates are pixels. No vectors and no text layer: the model reads by eye.
+- **Hints:** `units.py` suggests the unit (mm or inch) and scale from the sheet's text, and recognises the sheet format (A4, A3, …).
+- **DXF (planned, v2):** ezdxf. DWG needs the ODA File Converter (see Licensing).
+
+### 2. Reading (the model, guided by the workflow instructions)
+
+The model performs what 0.2 assigned to the primitive classifier and dimension linker. The server's instructions tell it how:
+
+1. Open the drawing; read the title block and notes (part id, revision, material, thickness, units, scale, mass) with `get_text` and `view_region`.
+2. Find the flat view. List the drawn geometry with `get_geometry`; the thickest solid lines are the outline. Set the view's origin (the outline's lower-left corner on the sheet) and scale (sheet units per part unit: 1 at 1:1 in mm, 0.5 at 1:2, 25.4 for an inch part at 1:1, pixels per unit on images).
+3. Write the part: outline and features, each value with evidence. For slots, decide whether the printed length is centre-to-centre or overall from where its extension lines end.
+4. Leave material and thickness empty if the drawing does not print them, and ask the user. Never default them.
+5. Check, look at the overlay, fix, export.
+
+Reading quality depends on the model. Strong hosted models read complete drawings reliably. Small local models misread more often and need vision for images and scans. The checks catch wrong values in both cases; a missed feature is caught by `UNEXPLAINED_GEOMETRY` on vector PDFs and by callout counts.
+
+**Connecting models** (`server.py`, `agent.py`):
+
+| Client | Transport | Used for |
 | --- | --- | --- |
-| Flat view only, fully dimensioned | Most drawings (measure in phase 0) | Rebuild the 2D profile, then write the DXF |
-| Flat view plus formed views | To measure | Rebuild the flat view. Also unfold the formed views and compare the two, to catch drafting errors before cutting. |
-| Formed views only | Minority | Unfold (stage 4) |
+| Any MCP client | stdio | Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI, Codex CLI, LM Studio (local models) |
+| URL-based MCP client | streamable HTTP, `eisen-mcp --http` | Open WebUI and others; a shared server |
+| `eisen-agent` | MCP in-process (or `--mcp-url`); OpenAI chat completions to the model | Ollama, LM Studio's server, llama.cpp, vLLM, OpenAI, OpenRouter, Gemini, and any compatible endpoint |
 
-In a CAD-exported vector PDF, the flat view's lines are usually exact geometry at a known scale. The fastest reliable route takes four steps:
+`eisen-agent` handles the differences between the chat-completions API and MCP:
 
-1. Lift those entities.
-2. Separate the part outline from dimension lines, centre lines and borders.
-3. Scale them.
-4. Prove them against every printed dimension.
+- Tool schemas: MCP input schemas become function definitions as they are. The definitions take about 10,000 tokens, so small models need a context window of 32k tokens or more. `--inline-refs` replaces `$ref` with the definitions for servers that reject `$defs`, at about 1.7 times the size.
+- Images: the chat-completions API allows only text in tool results, so the text goes in the tool result and the images follow in a user message.
+- Context: only the newest images are kept (`--keep-images`, default 3); older ones are replaced by a note.
+- Robustness: malformed arguments and tool errors go back to the model as messages; the loop stops after `--max-steps` turns.
+- Models without vision: `--no-images` leaves images out and tells the model to work from text and geometry.
+- Conversation: after the model answers, the user can reply (for example with a thickness), and the loop continues.
 
-Rebuilding from dimensions alone is the fallback, for scans and for drawings where the drawn geometry disagrees with the printed text.
+### 3. Checks (`validate.py`, `crosscheck.py`)
 
-### 1. Ingestion
+The checks replace the 0.2 constraint solver for flat parts. Instead of solving for the geometry, Eisen proves the model's geometry.
 
-This stage reduces any input to a list of primitives: line segments, arcs, circles, and text with positions, plus line weight and dash pattern. Dash patterns separate hidden lines, centre lines and bend lines from outlines.
+1. **Evidence.** Each cited text exists and contains the value (with Ø, R, ×, inch fractions and CAD codes normalised). A derived value equals its calculation, and its calculation uses printed numbers. Callout counts (`4×Ø6.6`) match the number of features citing them.
+2. **Geometry.** The outline and cutouts are valid and closed; cutouts lie inside the part and do not overlap; ids are unique.
+3. **Against the drawing, vector PDFs.** Each feature, placed with the view, lies within 0.05 mm of the drawn lines. Thick lines inside the part that no feature explains are reported. A mismatch blocks for features with any value that was not printed, since the drawing is their only evidence.
+4. **Against the drawing, images.** Stroke centres are located to a fraction of a pixel and compared with each contour; the placement is fitted to the drawn outline, and a corrected view is suggested when the given one is off. On a 6.4 px/mm screenshot of the mounting plate, contours were within 0.024 mm, which catches a hole moved 0.3 mm or a diameter 0.2 mm wrong.
+5. **Plausibility.** Webs thinner than the material, near-equal sizes (4 against 4.123), thread holes, printed mass against computed mass, missing part id or quantity.
 
-- **Vector PDF:** pdfminer.six or pdfplumber for paths and text (both MIT), pypdfium2 for rendering previews
-- **DXF:** ezdxf. DWG needs the ODA SDK (see Licensing).
-- **Raster (v3):** render at 300 to 400 dpi, deskew, detect lines and arcs with OpenCV, read text with PaddleOCR
+Conflicting values are never averaged: the checks report which evidence disagrees, and the model or the user decides.
 
-### 2. Interpretation
+### 4. Unfold (planned, v1)
 
-This stage turns primitives into a candidate Part IR. The proprietary model labels every primitive and links each dimension to the geometry it measures. Rules and schema checks wrap its output.
-
-1. Split the sheet into regions: title block, notes, views, tables.
-2. Read the title block: material, thickness, quantity, units, scale, projection symbol.
-3. Parse each dimension. Link its text to its extension lines, arrows and target entities, and parse the notation (Ø, R, 4X, THRU, EQ SP, TYP, ±).
-4. Match views by projection alignment. Find flanges as pairs of parallel lines one thickness apart, and find bend lines and bend notes ("UP 90° R1").
-5. Build one or more candidate Part IRs. When the drawing is ambiguous, for example first- versus third-angle projection, keep each reading as a separate candidate and let the solver eliminate the inconsistent ones.
-
-The models behind these steps are described in the next section. They sit behind one interface, so a better model replaces an older one without changing the pipeline.
-
-### 3. Dimension inference
-
-This stage fills in the dimensions the drafter left out, or proves that it can't. The unknowns are the positions of every edge and feature. The constraints are:
-
-- printed dimensions
-- geometric relations (parallel, perpendicular, collinear, tangent, equal)
-- equalities between views
-- thickness
-
-On the flat-drawing route, the solver works in 2D on the outline. It handles chain, baseline and ordinate dimensions, hole tables, bolt circles, EQ SP patterns and symmetry. If the lifted vector geometry already matches every printed dimension within 0.01 mm, the solver only confirms it, which is the common case.
-
-The solver works in this order:
-
-1. Solve with printed constraints only. Use nonlinear least squares in SciPy, and analyse rank to find which degrees of freedom remain free.
-2. If the part is under-constrained, add implied constraints one at a time, most plausible first: symmetry about a drawn centre line, EQ SP, TYP, holes sharing a line, a feature aligned with a bend. Stop at the smallest set that fully determines the part. Each one is recorded as assumed.
-3. If residuals exceed tolerance, the drawing contradicts itself. Report which dimensions conflict; never average them.
-4. Cross-check every dimension against the drawn geometry. CAD-exported PDFs are usually drawn exactly to scale, so a parsed value that disagrees with the drawn length usually means misread text. This is the cheapest strong check in the system.
-
-Write this solver in-house on SciPy. It is core IP, and the mature open-source solvers carry GPL or LGPL terms.
-
-### 4. Unfold (only when no flat view is given, or as a cross-check)
-
-This is the v0.1 engine generalised to a bend tree. It unfolds from a root face. Bend allowance is BA = θ·(R + K·T), with θ in radians, and the dimension convention is set per dimension: outside, inside, or mold line.
+Unchanged from 0.2. It unfolds from a root face. Bend allowance is BA = θ·(R + K·T), with θ in radians, and the dimension convention is set per dimension: outside, inside, or mold line.
 
 - **Bend data:** a shop table keyed by material, thickness, die opening and angle. Prefer measured bend-deduction values to a single K-factor. In air bending, the inner radius is set by the die opening, not by the drawing's radius callout.
-- **Reliefs and corners:** relief type and size come from shop rules, with corner treatment chosen per part family.
-- **Verification:** every part is folded back geometrically and every printed dimension re-measured. A failure blocks release.
+- **Reliefs and corners:** relief type and size come from shop rules.
+- **Verification:** every part is folded back geometrically and every printed dimension re-measured. A failure blocks export.
+
+The in-house solver on SciPy (0.2) returns here, because unfolding needs it.
 
 ### 5. Manufacturability checks
 
-Each rule is a configurable table entry, not code:
+Built: thin webs, overlapping cutouts, cutouts outside the part. Planned, as configurable table entries:
 
 - hole or cutout too close to a bend
 - flange shorter than the die allows
@@ -162,127 +167,120 @@ Each rule is a configurable table entry, not code:
 - missing bend relief
 - part larger than the sheet or the brake bed
 
-Bend-sequence collision checking comes later.
+### 6. Output (`dxf.py`, `report.py`)
 
-### 6. Output
+This stage writes an AutoCAD 2000 DXF (ASCII, mm or inch) that AutoCAD and the nesting software open without cleanup. The full format rules are in the [requirements specification](01-requirements-specification.md), FR-14.
 
-This stage writes an AutoCAD 2000 DXF (ASCII, mm) that AutoCAD and the nesting software open without cleanup. The full format rules are in the [requirements specification](01-requirements-specification.md), FR-14.
+- closed LWPOLYLINEs with bulges for arcs, and CIRCLEs; no splines, ellipses, hatches, dimensions or blocks
+- outer contour counter-clockwise, inner contours clockwise (per profile)
+- profiles: `default`, `r12`, `circles-as-polylines`
+- read back with ezdxf and verified independently of the writer before success is reported
 
-- only LINE, ARC, CIRCLE, LWPOLYLINE and TEXT; no splines, ellipses, hatches, dimensions or blocks
-- closed contours with true arcs (no short-segment approximations)
-- no duplicate or overlapping entities
-- contour direction as the nester expects
-- a layer-name profile for each nesting package
+It also writes the MDF JSON, the report and an export record, and, for a batch, a job CSV that includes only exported parts and flags duplicates.
 
-It also writes a job file listing part, material, thickness and quantity.
+## Reader options and training data
 
-## Proprietary model and training data
+**The model reads; it does not draw unchecked.** The 0.2 design ruled out models that generate geometry end to end, because they cannot prove their output. The LLM reader does generate the part description, but every value must be proven by its evidence before anything is written, which gives the same guarantee for flat parts.
 
-**The model reads; it does not draw.** It labels every primitive and links each dimension to the geometry it measures. The solver and the DXF writer then produce the drawing, so every output line traces back to a printed or proven dimension. A model that generates geometry end to end cannot give that guarantee, and one wrong digit scraps a batch.
-
-**Three models, each small and testable on its own:**
-
-| Model | Input | Output | Approach |
+| Reader | Strengths | Weaknesses | Status |
 | --- | --- | --- | --- |
-| Primitive classifier | Vector primitives with geometry, line style and nearby text | One class per primitive: outline, hole, bend line, dimension line, extension line, centre line, border, title block, note | Graph neural network over a graph of neighbouring primitives (PyTorch Geometric) |
-| Dimension linker | A dimension's text and arrows, plus candidate entities | Which entities it measures, and its type | Pairwise scorer on the same graph |
-| Text and notes reader | v1: text already extracted from the vector PDF. v3: cropped regions of scans | Structured fields: material, thickness, quantity, bend notes | v1: rule-based parser, no vision model. v3: PaddleOCR plus the parser; optionally a ≤4B vision model such as Qwen3-VL-4B (Apache-2.0) fine-tuned with QLoRA. A 7B model does not fit the 6 GB training GPU. |
+| Hosted frontier model (Claude and others) | Reads complex drawings, notes and conventions; strong vision | Drawing leaves the machine; cost per drawing | Built |
+| Local vision model (Ollama, LM Studio, llama.cpp, vLLM) | Drawing stays local; no per-drawing cost | Smaller models misread more; a 6 GB GPU limits size (requirements §5) | Built (connector); quality to measure |
+| In-house primitive classifier and dimension linker (0.2 design) | Small, fast, trained on the shop's drawings | Needs a labelled corpus | Planned (v3) |
 
-For scans (v3), a raster detector first turns pixels into the same primitives, so the later models stay unchanged.
+**Training data, cheapest first** (for v3):
 
-**Training data, cheapest first:**
+1. **Approved LLM readings.** Each one links printed texts to geometry through evidence, and the cross-check links features to drawn primitives: labels at no extra cost.
+2. **Synthetic drawings.** `drawgen.py` already makes parts drawn with dimensions in varied styles; it extends to any notation.
+3. **Review corrections.** Every operator fix becomes a labelled example (FR-18).
 
-1. **Synthetic drawings.** A generator makes random flat parts, draws them with dimensions in varied drafting styles, and exports PDFs. Every primitive comes labelled for free, so the supply is unlimited and each notation can be tested in isolation.
-2. **Auto-labelled real drawings.** Where a real PDF has a matching approved DXF, geometric matching labels the outline, hole and bend-line primitives automatically. A person labels only the annotation.
-3. **Review corrections.** Every operator fix in the workstation becomes a labelled example.
+Report results on real drawings only, because a model can score well on synthetic data and still fail on customer drawings.
 
-Synthetic data teaches notation; real drawings teach the mess. Report results on real drawings only, because a model can score well on synthetic data and still fail on customer drawings.
-
-**Research protocol:**
-
-- **Baseline:** rules only, no model. Each model must beat it on the gate set to be kept.
-- **Ablations:** synthetic data only, real only, and both. Results with and without the solver cross-check.
-- **Reporting:** per-model scores (primitive classification F1, linking accuracy), plus end-to-end silent errors and automation rate.
+**Research protocol:** the LLM readers are the baseline. An in-house model is kept only if it beats them on the gate set. Compare readers on silent errors, automation rate and flags per part, with and without the drawing cross-check.
 
 ## Review workstation and data flywheel
 
-No DXF reaches nesting without a person approving it. The design goal is to make that approval take seconds rather than minutes.
+No DXF reaches nesting without a person approving it.
 
-- **Layout:** the original drawing on the left, with the rebuilt profile overlaid on it. Each dimension is coloured by source: printed, derived, assumed or scaled.
-- **Fixes:** click a flagged item, type the correct value, and the solver re-runs straight away. The operator never redraws geometry by hand.
-- **Approval:** releases the DXF and the job line, and records who approved what and when. This audit trail matters when a batch is scrapped.
-- **Flywheel:** each correction is stored as the drawing region, the value before, the value after, and the reason. Corrections become labelled training data and candidate new rules, so the automation rate rises with use.
+**Today:** the report (`….report.md`) lists every value with its source, colour-coded in words (printed, derived, assumed, scaled), the items to review and the DXF checks. The overlay image shows the reading over the drawing. The operator approves by passing the DXF to the nester, or tells the model what to fix.
 
-Track corrections per customer. Drafting habits cluster by customer, so one rule often fixes a whole customer's drawings.
+**Planned (0.2 design, still the target):**
+
+- **Layout:** the original drawing with the rebuilt profile overlaid; each dimension coloured by source.
+- **Fixes:** click a flagged item, type the correct value, and the checks re-run straight away.
+- **Approval:** releases the DXF and the job line, and records who approved what and when, with the model that read it.
+- **Flywheel:** each correction is stored as the drawing region, the value before, the value after, and the reason. Corrections become training data and candidate rules.
+
+Track corrections per customer and per model. Drafting habits cluster by customer, so one rule often fixes a whole customer's drawings; model weaknesses cluster too.
 
 ## Licensing for a proprietary product
 
-A closed-source system can be built entirely from permissive components, with no paid AI service. Three popular choices would force you either to release your source or to buy a licence, so they are avoided or bought deliberately.
+A closed-source system can be built entirely from permissive components. The model is chosen per installation and is not part of the product.
 
 | Component | Role | Licence | Use in a closed system |
 | --- | --- | --- | --- |
+| MCP Python SDK | Tool server and client | MIT | Safe |
+| httpx2 | Model API calls in `eisen-agent` | BSD-3 | Safe |
 | ezdxf | DXF read and write | MIT | Safe |
 | Shapely (GEOS) | 2D geometry | BSD (GEOS is LGPL, dynamically linked) | Safe |
-| NumPy, SciPy | Solver | BSD | Safe |
-| pdfminer.six, pdfplumber | PDF vectors and text | MIT | Safe |
+| NumPy | Numerics | BSD | Safe |
+| pdfminer.six | PDF vectors and text | MIT | Safe |
 | pypdfium2 | PDF rendering | Apache-2.0 / BSD | Safe |
-| PyTorch, PyTorch Geometric | Model training and inference | BSD / MIT | Safe. Your trained weights are yours. |
-| OpenCV, PaddleOCR | Raster input and OCR | Apache-2.0 | Safe |
-| [Qwen3-VL-4B](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | Optional base for the v3 text reader | Apache-2.0 | Safe. Fits the 6 GB training GPU with 4-bit QLoRA. |
-| [Qwen2.5-VL-7B](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct) | Not used: too large for the training GPU | Apache-2.0 | Safe at 7B. The 3B and 72B sizes carry Qwen licences, so check each size. |
-| [PyMuPDF](https://artifex.com/licensing) | PDF | AGPL-3.0 or commercial | Avoid, or buy the Artifex licence. AGPL obliges you to release your source. |
-| SolveSpace | Constraint solver | GPL-3.0 | Avoid. Build the solver in-house. |
-| LibreDWG | DWG | GPL-3.0 | Avoid in the product |
-| [ODA File Converter](https://www.opendesign.com/files/2025-09/ODA%20Community%20User%20Agreement%2009-2025.pdf) | DWG conversion | ODA community terms | Internal use only. It may not be shipped inside a commercial application. |
-| [ODA Drawings SDK](https://www.opendesign.com/pricing.md) | DWG read and write | Paid membership | Not needed: output is DXF only. Commercial tier: $3,000 first year, limited commercial use. |
+| Pillow | Images | MIT-CMU | Safe |
+| pydantic | Schema | MIT | Safe |
+| Hosted model APIs | Reader | Provider's terms | Not shipped. Check the provider's terms on customer data and retention. |
+| Local model weights | Reader | Varies by model (Apache-2.0, Llama, Gemma, Qwen and other licences) | Not shipped; the user downloads them. Check each model's licence for commercial use. |
+| Ollama, llama.cpp, vLLM | Local model servers | MIT, MIT, Apache-2.0 | Not shipped; separate programs |
+| LM Studio | Local model app and MCP client | Proprietary, own terms | Not shipped; check its terms for business use |
+| PyTorch, PyTorch Geometric | v3 training | BSD / MIT | Safe. Trained weights are yours. |
+| [PyMuPDF](https://artifex.com/licensing) | PDF | AGPL-3.0 or commercial | Avoid, or buy the Artifex licence |
+| SolveSpace, LibreDWG | Solver, DWG | GPL-3.0 | Avoid |
+| [ODA File Converter](https://www.opendesign.com/files/2025-09/ODA%20Community%20User%20Agreement%2009-2025.pdf) | DWG conversion (v2) | ODA community terms | Internal use only |
 
 **Two rules keep the product clean:**
 
 1. Run a licence scanner (for example pip-licenses) in CI and fail the build on any GPL or AGPL dependency.
 2. Keep a software bill of materials for each release.
 
-**Customer drawings are the customer's IP.** Training the model on them needs written permission from each source company: a clause in your terms, or a research data agreement. Without it, the corpus and the model trained on it are legally fragile. Have a lawyer review this clause and the table above before launch; this section is not legal advice.
+**Customer drawings are the customer's IP.** Sending them to a hosted model and training on them each need written permission from the source company. Have a lawyer review this and the table above before launch; this section is not legal advice.
 
 ## Evaluation
 
-Nothing ships without a measured result on drawings the system has never seen. Build the test harness before the reader, because every later design decision depends on it.
+Nothing ships without a measured result on drawings the system has never seen, now **per model**: the gate set decides which models a shop may use.
 
-**Test set:** about 300 real drawings with their production-approved DXFs, split into three groups:
+**Test set:** about 300 real drawings with their production-approved DXFs:
 
 - 200 for development
 - 50 for gating. Zero silent errors on 50 drawings only bounds the true rate below about 6% (95% confidence), so also count per part and per dimension, and grow this set over time.
 - 50 kept unseen, checked once per quarter
 
-Spread them across customers, materials, complexity, and drawing type (flat only, flat plus formed, formed only).
+Spread them across customers, materials, units (mm and inch), input kind (vector PDF, scan) and complexity.
 
 **Metrics, compared against the approved DXF:**
 
 - Outer contour: maximum deviation (Hausdorff distance), within 0.05 mm
 - Holes: every hole matched by position and diameter. Missing or extra holes count as failures.
-- Bend lines: position and up or down direction
 - Silent errors: a mismatch above tolerance that the system did not flag. This is the release-blocking metric.
 - Flag precision: the share of flags that were real problems. Below about 50%, operators stop reading flags.
-- Per-stage accuracy: view classification, and dimension-reading F1 score
+- Per model: automation rate, tool calls and time per drawing, and how often the model gave up or looped
 
-**Release gate:** run the full suite on every commit. A release is blocked if any silent error appears on the gate set, or if automation rate or flag precision falls.
+**Today:** 97 automated tests on generated drawings and one screenshot, including the MCP protocol over stdio and HTTP and `eisen-agent` against a scripted model. No real drawings and no real local model have been evaluated yet.
 
 ## Security, deployment and tech stack
 
-Customer drawings are confidential, so the system runs single-tenant: on-premises or in your own cloud account. No external AI service is called, so drawings never leave your infrastructure.
-
-**Everything at runtime is open source or your own code and weights.** A coding assistant such as Claude Code can speed up writing the pipeline and tests, but nothing in the running system depends on it.
+Customer drawings are confidential. Where they go depends on the model the installation chooses; the [architecture document, §9](02-architecture-and-workflow.md#9-deployment-view), lists the setups. With a local model, nothing leaves the machine.
 
 | Layer | Choice |
 | --- | --- |
-| Language | Python 3.12 for the core, in a uv environment (the system Python is 3.14). The review UI in TypeScript and React, drawing with SVG. |
-| API and jobs | FastAPI, with a Redis-backed job queue |
-| Storage | PostgreSQL for Part IRs, corrections, labels and audit. Object storage for drawings, DXFs and model checkpoints. |
-| Geometry | ezdxf, Shapely, NumPy, SciPy |
-| Models | PyTorch and PyTorch Geometric. Experiment tracking with MLflow (Apache-2.0). |
-| Compute | Training runs on one laptop: RTX 4050 Laptop GPU (6 GB), i7-13700HX, 7.6 GiB RAM in WSL2 (raise to 12 GB). The graph models fit easily; vision models are capped at 4B with QLoRA. Inference runs on the GPU, or on CPU for the graph models. See the [requirements specification](01-requirements-specification.md), section 5. |
-| Packaging | Docker images. A licence scanner and the evaluation suite in CI. |
+| Language | Python 3.12, in a uv environment |
+| Reader interface | MCP (stdio, streamable HTTP); OpenAI-compatible chat completions through `eisen-agent` |
+| Storage | Files: drawings in, `eisen_out/` out. No database in v0.1. |
+| Geometry | NumPy, Shapely, ezdxf |
+| Models | Chosen per installation. Local: Ollama, LM Studio, llama.cpp or vLLM. Hosted: any MCP client's model, or any OpenAI-compatible API. |
+| Compute | Eisen's tools run on CPU. A local model wants a GPU; the 6 GB laptop runs small models (requirements §5), and a larger GPU on the network can serve the whole shop. |
+| Packaging | Python package with three commands (`eisen`, `eisen-mcp`, `eisen-agent`). Installer for non-developers: open (requirements §8). |
 
-**Protecting your code:** if you install the system at a customer site, plain Python is readable. Either keep the core as a service you host, or compile it with Cython or Nuitka and add licence keys. The corpus and the rules never leave your infrastructure.
+**Protecting your code:** if you install the system at a customer site, plain Python is readable. Either keep the core as a service you host (`eisen-mcp --http`, behind authentication), or compile it with Cython or Nuitka and add licence keys.
 
 ## Risks and mitigations
 
@@ -290,37 +288,45 @@ The risk that ends projects like this is not technical. It is a tool that is rig
 
 | Risk | Likelihood | Impact | Mitigation |
 | --- | --- | --- | --- |
-| Wrong blank released without a flag | Medium | Very high: scrapped material, late orders | Solver closure, cross-check against drawn geometry, re-fold check, mandatory human approval |
-| Too little labelled real data to train the model | High | High | Synthetic drawing generator, auto-labels from PDF and DXF pairs, rules as a fallback |
-| Model scores well on synthetic data but fails on real drawings | High | High | Report results on real drawings only; hold out whole customers, not just drawings |
-| Drawing variety exceeds what the model and rules cover | High | High | Narrow scope per phase, track per customer, let the corpus set priorities |
-| Drafter errors on customer drawings (flat view disagrees with formed views) | Medium | High | Compare both views when both exist; flag, never pick one |
-| Inaccurate bend data on unfolded parts | High on the unfold route | High | Test bends per material, thickness and die; bend-deduction tables |
-| No rights to train on source drawings | Medium | High: the corpus can't be used | Written permission or a research data agreement per source |
+| Wrong blank exported without a flag | Medium | Very high: scrapped material, late orders | Evidence checks, cross-check against drawn geometry, export refuses on block, mandatory human approval |
+| The model misreads or invents values | High (small models), medium (large) | High | Every value proven against text and drawing; `assumed` and `scaled` always reviewed |
+| The model misses a feature | Medium | High | `UNEXPLAINED_GEOMETRY` on vector PDFs; callout counts; overlay; no coverage check on images yet (C-15) |
+| Local models too weak for the shop's drawings | Medium | Medium: lower automation rate, not silent errors | Measure each model on the gate set; a larger GPU server on the network; hosted model where allowed |
+| Confidential drawings sent to a hosted provider | Medium | High | Local setups; README states the data flow per setup; customer permission (C-9) |
+| Model or API changes alter behaviour | Medium | Medium | Checks do not depend on the model; re-run the gate set when changing models |
+| HTTP server exposed without authentication | Low if documented | High | Localhost by default; authentication before shared use |
+| Drawing variety exceeds what the reader and checks cover | High | High | Narrow scope per phase, track per customer, let the corpus set priorities |
+| Inaccurate bend data on unfolded parts (v1) | High on the unfold route | High | Test bends per material, thickness and die; bend-deduction tables |
+| No rights to train on or send source drawings | Medium | High | Written permission or a data agreement per source |
 | Licence contamination | Low if managed | High | Licence scanner in CI, software bill of materials |
-| Prior research and commercial tools already cover part of this | Unknown | High: weakens the contribution | Survey related work on CAD drawing parsing before phase 1; position the contribution as flat-drawing reconstruction with every dimension proven |
 
 ## Roadmap
 
-&#91;embedded content: roadmap · 5 phases, 5 gates\]
+| Phase | Delivers | Gate |
+| --- | --- | --- |
+| P0 (done) | Tools, checks, DXF writer, MDF; MCP server (stdio, HTTP); `eisen-agent`; mm and inch; images; batches | Tests pass on generated drawings |
+| P1 | Gate set of real drawings; evaluate one hosted and one local model; nester import test | 0 silent errors on the gate set for each model allowed in production |
+| P2 | Approval records and corrections (FR-17, FR-18); installer | Operators review in under 2 min per part |
+| P3 | DXF input; unfold path and bend layers | Re-fold check passes on formed gate-set parts |
+| P4 | In-house trained reader from the corpus | Beats the LLM readers on the gate set |
 
-P1 delivers most of the value because flat drawings are most of the volume. Its gate, zero silent errors, is the one that protects material. Formed-only drawings wait until P3.
+P1 matters most: until real drawings are measured, no model's automation rate or silent-error rate is known.
 
 ## Open decisions
 
-The first decision changes almost everything else in this design. The rest set phase 0.
-
-- [ ] **Research goal:** a publishable result, a working internal tool, or a path to a product? This sets how much effort goes into the review UI and deployment, versus the models and evaluation.
-- [ ] **Data access:** how many real flat drawings with approved DXFs can you get, and from how many companies? Fewer than about 300 makes the synthetic generator the main training source.
-- [ ] **Input mix:** what share of drawings are vector PDF, DXF/DWG or scans, and what share include a flat view? Measure this on the last 3 months of orders.
+- [ ] **Production model:** hosted, local, or local by default with hosted allowed for cleared customers? This sets the hardware to buy and the data agreements to sign.
+- [ ] **Installation form:** desktop program for one user, or a shared server for a shop?
+- [ ] **Research goal:** a publishable result, a working internal tool, or a path to a product?
+- [ ] **Data access:** how many real flat drawings with approved DXFs, from how many companies?
+- [ ] **Input mix:** share of vector PDF, DXF/DWG and scans; share with a flat view. Measure on the last 3 months of orders.
 - [ ] **Nesting software:** which package and version, and which layer names and contour rules it expects
-- [x] **Compute:** training runs on the RTX 4050 Laptop (6 GB). Graph models only locally; a 7B vision model would need a rented GPU.
-- [x] **Output format:** AutoCAD 2000 DXF only, no DWG output. DWG input is converted internally in v2.
+- [x] **Reader interface:** MCP, plus an OpenAI-compatible connector for models without an MCP client
+- [x] **Units:** mm and inch, each kept end to end
+- [x] **Output format:** AutoCAD 2000 DXF only, no DWG output
 
 ## Sources
 
+- [Model Context Protocol specification](https://modelcontextprotocol.io/specification)
 - [ODA community user agreement (File Converter terms)](https://www.opendesign.com/files/2025-09/ODA%20Community%20User%20Agreement%2009-2025.pdf)
-- [ODA membership pricing](https://www.opendesign.com/pricing.md)
 - [Artifex licensing (PyMuPDF / MuPDF)](https://artifex.com/licensing)
-- [Qwen2.5-VL-7B-Instruct model card](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct)
 - [Qwen3-VL-4B-Instruct model card](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct)

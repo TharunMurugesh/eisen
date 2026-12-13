@@ -3,14 +3,16 @@
 | Field | Value |
 | --- | --- |
 | Document ID | EISEN-SAD-001 |
-| Version | 0.1 (draft) |
-| Date | 2026-12-11 |
+| Version | 0.2 (draft) |
+| Date | 2026-12-13 |
 | Owner | @Tharun |
 | Status | Draft for review |
-| Related | [Requirements specification](01-requirements-specification.md) (EISEN-SRS-001; FR, NFR and C numbers below refer to it) · [System design](03-system-design.md) (EISEN-SDD-001) |
+| Related | [Requirements specification](01-requirements-specification.md) (EISEN-SRS-001; FR, NFR and C numbers below refer to it) · [System design](03-system-design.md) (EISEN-SDD-001) · [README](../README.md) (setup per model) |
 | Template | [arc42](https://arc42.org) sections, [C4 model](https://c4model.com) diagrams, concepts from ISO/IEC/IEEE 42010:2022 (stakeholders, concerns, views, decisions) |
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as defined in RFC 2119 and RFC 8174.
+
+**Changes in 0.2.** This document now describes the architecture as built: an LLM reads the drawing through Eisen's MCP tools, deterministic checks gate the reading, and Eisen runs as a local program rather than a server stack. Any MCP client, or any OpenAI-compatible model through `eisen-agent`, can be the reader. The 0.1 plan (FastAPI, PostgreSQL, React review UI, trained graph models) is kept as planned work in §7.4, §9.3 and §13.
 
 ## Contents
 
@@ -35,37 +37,40 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as defined in RFC 2119 and
 
 ## 1. Introduction and goals
 
-Eisen turns a customer's sheet metal drawing into a verified flat-pattern DXF (AutoCAD 2000, mm) and a job line for the nesting software. Models label what is on the drawing. A deterministic solver decides the geometry and must reproduce every printed dimension before a person approves release.
+Eisen turns a customer's sheet metal drawing into a verified flat-pattern DXF (AutoCAD 2000, mm or inch) and a job line for the nesting software. A language model reads the drawing with Eisen's tools and writes a part description in which every value cites its evidence. Deterministic code checks that description against the printed text and the drawn geometry, and writes the DXF only when nothing blocks. A person approves every part before it is cut.
 
 **Quality goals, in priority order.** When two goals conflict, the higher one wins.
 
 | Priority | Goal | Measure |
 | --- | --- | --- |
-| 1 | Correctness: no wrong blank released silently | 0 silent errors on the gate set (NFR-1) |
-| 2 | Traceability: every number explains its origin | 100% of Part IR values carry a source (FR-9) |
+| 1 | Correctness: no wrong blank exported silently | 0 silent errors on the gate set (NFR-1) |
+| 2 | Traceability: every number explains its origin | 100% of MDF values carry evidence (FR-9) |
 | 3 | Interoperability: output opens in AutoCAD and the nester with no cleanup | FR-14 checks pass |
-| 4 | Operator efficiency | Review under 2 min per part (NFR-7) |
-| 5 | Trainability on one laptop | All v1 models train on a 6 GB GPU (C-1) |
+| 4 | Model independence: any capable model can read, local or hosted | Changing the model is configuration only (NFR-11) |
+| 5 | Confidentiality: drawings can stay on the machine | A local model works end to end (NFR-9) |
+| 6 | Operator efficiency | Review under 2 min per part (NFR-7) |
 
 ## 2. Stakeholders and concerns
 
 | Stakeholder | Main concerns | Addressed in |
 | --- | --- | --- |
-| Researcher and developer (owner) | Trainable on the laptop, measurable results, clean licences | §5, §7.4, §9.1, §11 |
-| Review operator | Fast, trustworthy review; never redraws geometry | §7.3, §10.2 |
-| Production planner | DXF and job file import cleanly into the nester | §6.2, §10.5 |
-| Shop floor | Correct blank size and bend lines | §7.2, §12 |
-| Customer (drawing owner) | Confidentiality and permission to train on their drawings | §10.3 |
-| Future maintainer | Clear stage contracts, replaceable models | §6, §8 |
+| Researcher and developer (owner) | Measurable results, clean licences, models replaceable | §5, §6, §11 |
+| Review operator | Fast, trustworthy review; a report that says what to look at | §7.3, §10.2 |
+| Production planner | DXF and job file import cleanly into the nester; batches | §6.2, §7.2, §10.5 |
+| Shop floor | Correct blank size and hole positions | §10.1, §12 |
+| Customer (drawing owner) | Confidentiality: where the drawing goes | §9, §10.3 |
+| Installer or IT | Runs on one machine with the shop's chosen model | §9 |
+| Future maintainer | Clear tool contracts, one schema | §6, §8 |
 
 ## 3. Constraints
 
-The binding list is in the requirements specification (C-1 to C-12). Those that shape the architecture:
+The binding list is in the requirements specification (C-1 to C-15). Those that shape the architecture:
 
-- **Hardware (C-1 to C-4):** training on an RTX 4050 Laptop (6 GB VRAM), 7.6 GiB RAM in WSL2 (raise to 12 GB), on laptop thermals.
 - **Output (C-5, C-6):** AutoCAD 2000 DXF only, with a limited entity set. No DWG output.
-- **Licences (C-10):** only MIT, BSD, Apache-2.0, PostgreSQL or similarly permissive components in the product. No GPL, AGPL, SSPL or source-available licences.
-- **Data (C-8, C-9):** drawings stay on the user's machines; training needs per-customer written permission.
+- **Licences (C-10):** only MIT, BSD, Apache-2.0 or similarly permissive components in the product. No GPL, AGPL, SSPL or source-available licences. Model weights are chosen per installation and carry their own licences.
+- **Data (C-9, NFR-9):** a hosted model receives the drawing; a local model keeps it on the machine. The installation chooses.
+- **Model behaviour (C-13):** the reader is not deterministic and can be wrong without knowing it, so nothing it writes is trusted unchecked.
+- **Hardware (C-1 to C-4):** a laptop with a 6 GB GPU limits local models to small ones.
 
 ## 4. System context
 
@@ -74,461 +79,485 @@ C4 level 1: Eisen and the people and systems around it.
 ```mermaid
 flowchart LR
     cust["Customer<br/>(sends drawings)"]
-    planner["Production planner"]
-    op["Review operator"]
-    dev["Researcher / developer"]
+    op["Planner / operator"]
 
-    subgraph eisen["Eisen (single-tenant, on-premises)"]
-        sys["Eisen<br/>drawing → verified flat-pattern DXF"]
+    subgraph host["User's machine"]
+        client["Model client<br/>Claude Code, Claude Desktop, Cursor,<br/>VS Code, LM Studio, Open WebUI,<br/>or eisen-agent"]
+        sys["Eisen<br/>tools + checks + DXF writer"]
+        local["Local model server<br/>(optional: Ollama, LM Studio,<br/>llama.cpp, vLLM)"]
     end
 
+    hosted["Hosted model<br/>(optional: Anthropic, OpenAI,<br/>Google, OpenRouter, ...)"]
     nester["Nesting software<br/>(existing)"]
     acad["AutoCAD / DWG TrueView<br/>(format check, optional DWG save)"]
-    oda["ODA File Converter<br/>(internal, v2 DWG input only)"]
 
-    cust -- "PDF / DXF / DWG / scan" --> planner
-    planner -- "uploads drawing batch" --> sys
-    sys -- "issues, overlay" --> op
-    op -- "fixes, approval" --> sys
-    sys -- "DXF (AC1015) + job CSV" --> nester
+    cust -- "PDF / image" --> op
+    op -- "asks: read these drawings" --> client
+    client <-- "MCP tool calls" --> sys
+    client <-- "prompts, tool results, images" --> local
+    client <-. "only if chosen" .-> hosted
+    sys -- "DXF + report + job CSV" --> op
+    op -- "approved DXF + job CSV" --> nester
     sys -. "sample DXFs" .-> acad
-    oda -. "DWG → DXF" .-> sys
-    dev -- "rules, bend tables, models" --> sys
 ```
 
 **Interfaces at the boundary**
 
 | Interface | Direction | Format | Standard / spec |
 | --- | --- | --- | --- |
-| Drawing input | In | Vector PDF (v1), DXF (v2), PNG, JPEG or TIFF at 300 dpi or more (v3) | ISO 32000 (PDF), AutoCAD DXF reference |
-| Flat pattern | Out | DXF AC1015, ASCII, mm | AutoCAD DXF reference; FR-14 |
+| Drawing input | In | Vector PDF, PNG, JPEG, TIFF, BMP, WebP | ISO 32000 (PDF) |
+| Reader tools | In/out | MCP over stdio or streamable HTTP (`/mcp`) | Model Context Protocol |
+| Model connector | Out | OpenAI-compatible chat completions with tool calls (`eisen-agent`) | De facto API, served by Ollama, LM Studio, llama.cpp, vLLM and hosted providers |
+| Part description | In/out | MDF JSON, validated against its JSON Schema | §8.1 |
+| Flat pattern | Out | DXF AC1015 (or AC1009), ASCII, mm or inch | AutoCAD DXF reference; FR-14 |
 | Job file | Out | CSV, UTF-8, comma-separated, header row | RFC 4180 |
-| Report | Out | PDF and JSON per part | FR-16 |
-| Operator API | In/out | HTTPS + JSON | OpenAPI 3.1 |
+| Report | Out | Markdown per part, plus check results as JSON | FR-16 |
+| Command line | In/out | `eisen open | text | geometry | view | check | overlay | export | job | schema` | §6.1 |
 
 ## 5. Solution strategy
 
 | Problem | Approach | Why |
 | --- | --- | --- |
-| A model can be wrong without knowing it | Models label and link; they never output coordinates. A solver computes geometry and must close on every printed dimension. | Each output line traces back to a printed or proven value (ADR-001). |
-| Most drawings already show the flat pattern | Lift the exact vector geometry, then prove it against the printed dimensions. Rebuild from dimensions only as a fallback. | Cheapest and most accurate route (ADR-002). |
-| Little labelled real data | Synthetic drawings with free labels, auto-labelled real PDF/DXF pairs, and operator corrections | Builds the corpus without manual labelling (ADR-006). |
-| Small training GPU | Small graph models for v1; no vision model until v3, and then at most 4B with QLoRA | Fits 6 GB VRAM (ADR-005). |
-| Nesters differ | Output profiles as configuration (layers, colours, direction, DXF version) | No code change per nester (ADR-004). |
-| Trust | Mandatory human approval, colour-coded provenance, audit trail | Operators keep trusting flags (ADR-007). |
+| A model can be wrong without knowing it | The model reads; code decides. Every value cites evidence, and the checks compare it with the printed text and the drawn geometry. Export is refused while anything blocks. | Each line in the DXF traces back to a printed or proven value (ADR-001, ADR-010). |
+| Most drawings already show the flat pattern | Give the model the exact vector geometry and text with ids, and check its reading against them within 0.05 mm. | CAD-exported PDFs are drawn to scale, so a misread value disagrees with the drawing (ADR-002). |
+| Training data does not exist yet | Use a general LLM as the reader now; collect approved readings as the corpus for in-house models later. | Works on day one; the corpus builds itself (ADR-011). |
+| Shops differ in which model they may use | Speak MCP, the open protocol for model tools, and connect OpenAI-compatible endpoints for models with no MCP client. | One code path for Claude, other hosted models and local models (ADR-012). |
+| Confidential drawings | Local models through Ollama, LM Studio or similar keep drawings on the machine. | NFR-9 without giving up the LLM reader (ADR-013). |
+| Nesters differ | Output profiles (layers, colours, direction, DXF version) | No change to the reading per nester (ADR-004). |
+| Trust | Mandatory human approval, a report of what to review | Operators keep trusting flags (ADR-007). |
 
 ## 6. Building blocks
 
 ### 6.1 Containers (C4 level 2)
 
+Everything runs as one Python package on the user's machine. There is no database and no web service; files are the interface.
+
 ```mermaid
 flowchart TB
-    ui["Review UI<br/>TypeScript, React, SVG"]
-    api["API service<br/>Python 3.12, FastAPI"]
-    q[("Job queue<br/>Valkey")]
-    wk["Pipeline worker(s)<br/>Python 3.12"]
-    inf["Model inference<br/>PyTorch, PyG"]
-    db[("PostgreSQL<br/>Part IR, issues, audit,<br/>corrections, labels")]
-    fs[("File store<br/>drawings, DXFs, reports,<br/>datasets, checkpoints")]
-    trn["Training workbench<br/>PyTorch, MLflow"]
-    cfg["Configuration<br/>rules, bend tables,<br/>nester profiles (YAML, versioned)"]
+    subgraph clients["Model side (choose one)"]
+        mcpc["MCP client<br/>Claude Code, Claude Desktop, Cursor,<br/>VS Code, Gemini CLI, Codex CLI, LM Studio"]
+        httpc["URL-based MCP client<br/>Open WebUI and others"]
+        agent["eisen-agent<br/>OpenAI-compatible connector"]
+        llm["Chat-completions endpoint<br/>Ollama, LM Studio, llama.cpp, vLLM,<br/>OpenAI, OpenRouter, Gemini"]
+    end
 
-    ui <-- "HTTPS / JSON" --> api
-    api -- "enqueue job" --> q
-    q -- "dequeue" --> wk
-    wk -- "classify / link" --> inf
-    wk <--> db
-    wk <--> fs
-    api <--> db
-    api <--> fs
-    cfg --> wk
-    db -- "corrections, labels" --> trn
-    fs -- "datasets" --> trn
-    trn -- "approved model version" --> inf
+    subgraph eisen["Eisen package (Python 3.12)"]
+        srv["eisen-mcp<br/>MCP server: 9 tools, 1 prompt,<br/>workflow instructions"]
+        core["Core library<br/>sheet, units, schema, geometry,<br/>validate, crosscheck, dxf, report"]
+        cli["eisen<br/>command line"]
+    end
+
+    fs[("Files<br/>drawings in; eisen_out/:<br/>DXF, MDF JSON, report, job CSV")]
+
+    mcpc -- "stdio" --> srv
+    httpc -- "streamable HTTP /mcp" --> srv
+    agent -- "MCP (in-process or HTTP)" --> srv
+    agent -- "HTTPS / HTTP JSON" --> llm
+    srv --> core
+    cli --> core
+    core <--> fs
 ```
 
 | Container | Responsibility | Technology | Licence |
 | --- | --- | --- | --- |
-| Review UI | Overlay, fixes, approval | React, SVG | MIT |
-| API service | Upload, job control, review endpoints, auth | FastAPI | MIT |
-| Job queue | Hand jobs to workers | Valkey (BSD-3). Not Redis 7.4+, whose licences break C-10. | BSD-3 |
-| Pipeline worker | Runs stages 1–6 on one drawing | Python, ezdxf, Shapely, SciPy, pdfplumber | MIT / BSD |
-| Model inference | Primitive classifier, dimension linker | PyTorch, PyTorch Geometric | BSD / MIT |
-| PostgreSQL | System of record | PostgreSQL 16+ | PostgreSQL |
-| File store | Binary artefacts, content-addressed | Local filesystem (dev); S3-compatible bucket in your own cloud account (prod). Not MinIO, which is AGPL. | n/a |
-| Training workbench | Data generation, training, evaluation | PyTorch, MLflow | BSD / Apache-2.0 |
-| Configuration | Shop knowledge as data | YAML validated by JSON Schema | n/a |
+| `eisen-mcp` | Serves the reading tools and the workflow instructions over MCP; stdio by default, streamable HTTP with `--http` | MCP Python SDK | MIT |
+| `eisen-agent` | Connects a chat-completions model to the tools: offers tool schemas, runs tool calls, returns text and images, keeps the conversation | httpx2, MCP Python SDK | BSD-3, MIT |
+| `eisen` | The same functions from the command line, for scripting, tests and readers without a model | argparse | n/a |
+| Core library | Loading drawings, parsing printed numbers, the MDF schema, geometry, checks, DXF writing and verification, reports | pdfminer.six, pypdfium2, Pillow, NumPy, Shapely, ezdxf, pydantic | MIT / BSD / Apache-2.0 |
+| Model client | Runs the model and decides which tool to call next | Chosen by the user | Not part of Eisen |
 
-On the laptop, the API, worker and inference MAY run in one process with an in-memory queue, to save RAM. The stage contracts stay the same.
-
-### 6.2 Pipeline components (C4 level 3)
-
-Each stage reads and writes the Part IR (§8.1) and MUST be a pure function of its inputs plus versioned configuration, so any job can be replayed.
+### 6.2 Components (C4 level 3)
 
 ```mermaid
 flowchart LR
-    s1["1 Ingest<br/>file → primitives"]
-    s2["2 Interpret<br/>primitives → candidate Part IRs"]
-    s3["3 Solve<br/>close every printed dimension"]
-    s4["4 Unfold<br/>formed views → flat<br/>(only when needed)"]
-    s5["5 Check<br/>manufacturability rules"]
-    s6["6 Write<br/>DXF, job CSV, report"]
-    g{"Gate<br/>blocking issues?"}
-    r["Review<br/>operator"]
+    sheet["sheet.py<br/>PDF + image loading,<br/>primitives, render"]
+    units["units.py<br/>printed-number parser,<br/>unit + scale hints"]
+    schema["schema.py<br/>MDF model + JSON Schema"]
+    geom["geometry.py<br/>contours, placement"]
+    val["validate.py<br/>evidence, geometry,<br/>plausibility, mass"]
+    cross["crosscheck.py<br/>reading vs drawn lines / ink"]
+    dxf["dxf.py<br/>writer, profiles, verifier"]
+    rep["report.py<br/>report.md, job CSV"]
+    srv["server.py<br/>MCP tools"]
+    agent["agent.py<br/>chat-completions loop"]
 
-    s1 --> s2 --> s3
-    s2 -- "formed views only" --> s4 --> s3
-    s3 --> s5 --> s6 --> g
-    g -- "none" --> r
-    g -- "any" --> r
-    r -- "fix → re-solve" --> s3
-    r -- "approve" --> rel(["Release to nester"])
+    srv --> sheet & units & val & dxf & rep & geom
+    val --> schema & geom & cross & units & sheet
+    cross --> sheet & geom
+    dxf --> geom
+    agent --> srv
 ```
 
-| Stage | Input | Output | Main libraries | Fails with |
-| --- | --- | --- | --- | --- |
-| 1 Ingest | Drawing file | `primitives[]` (segments, arcs, circles, text, style) | pdfplumber, pdfminer.six, pypdfium2, ezdxf; OpenCV and PaddleOCR in v3 | `INGEST_*` issues |
-| 2 Interpret | Primitives | 1–n candidate Part IRs with labels and links | Classifier, linker, rule parser | `INTERP_*` issues |
-| 3 Solve | Candidate IRs | One IR, every dimension sourced | NumPy, SciPy (in-house solver) | `SOLVE_CONFLICT`, `SOLVE_UNDERCONSTRAINED` |
-| 4 Unfold | IR with formed views and bends | Flat outline + bend lines | In-house, bend tables | `UNFOLD_*` |
-| 5 Check | Solved IR | Issues (block, review, info) | Rule table | Rule IDs |
-| 6 Write | Solved IR + nester profile | DXF, CSV line, report | ezdxf | `WRITE_*` (e.g. open contour) |
+**Tools** (the reader's whole interface; MCP and the command line expose the same functions):
 
-Models sit behind one interface, so a better model replaces an older one without changing the pipeline:
+| Tool | Input | Output | Side effects |
+| --- | --- | --- | --- |
+| `list_drawings` | Folder | Drawings with kind and size | None |
+| `open_drawing` | Path | Page sizes, sheet format, primitive counts, line widths, unit and scale hints, notes; overview image with grid | None |
+| `view_region` | Path, page, region | Zoomed image with a grid in sheet coordinates | None |
+| `get_text` | Path, page, region, filter | Text items with ids (`p1:T12`), position, angle, height | None |
+| `get_geometry` | Path, page, region, filters | Lines, arcs, circles with ids, width and dash flag, thickest first | None |
+| `check_part` | MDF part | Issues by severity, check statistics | None |
+| `overlay_part` | MDF part | The reading drawn in red over the drawing | None |
+| `export_dxf` | MDF part, folder, profile | Paths, DXF verification, items to review | Writes DXF, MDF JSON, report, export record; refuses while anything blocks |
+| `write_job_file` | Exported `.mdf.json` files, CSV path | Rows, groups by material and thickness, problems | Writes the job CSV |
 
-```python
-class PrimitiveLabeler(Protocol):
-    model_id: str                      # e.g. "classifier/2027.01.0"
-    def label(self, g: PrimitiveGraph) -> list[Label]: ...   # Label = (primitive_id, cls, confidence)
-```
+The server also sends **workflow instructions** (how to read, place, cite evidence and check) at connection, and offers the `read_drawing` prompt. Clients that show server instructions to the model, and `eisen-agent`, use them as the system prompt.
 
 ## 7. Runtime view: end-to-end workflows
 
-### 7.1 Overview of the four workflows
+### 7.1 Overview of the workflows
 
-| # | Workflow | Trigger | Ends with |
-| --- | --- | --- | --- |
-| W1 | Drawing processing | Upload | Part in review queue |
-| W2 | Review and release | Operator opens part | DXF released or part rejected |
-| W3 | Model training and promotion | New data or code | A new model version in production, or none |
-| W4 | Software release | Commit or tag | Versioned, scanned Docker image |
+| # | Workflow | Trigger | Ends with | Status |
+| --- | --- | --- | --- | --- |
+| W1 | Drawing reading and export | User asks the model to read a drawing or a folder | DXF, MDF JSON and report per part; job CSV | Built |
+| W2 | Review and approval | Operator opens the report | Part approved and sent to the nester, or corrected and re-exported | Manual; records planned |
+| W3 | In-house model training | Enough approved readings | A trained reader behind the same tools, or none | Planned (v3) |
+| W4 | Software release | Commit or tag | Tested, scanned package | Partly (tests) |
 
-### 7.2 W1: drawing processing
+### 7.2 W1: drawing reading and export
+
+The same sequence runs whichever model reads. With an MCP client, the client plays the "Client" role; with a model that has no MCP client, `eisen-agent` does.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor P as Planner
-    participant API
-    participant Q as Queue
-    participant W as Worker
-    participant M as Models
-    participant DB as PostgreSQL
-    participant FS as File store
+    actor U as User
+    participant C as Client (MCP client or eisen-agent)
+    participant M as Model (local or hosted)
+    participant E as eisen-mcp
+    participant FS as Files
 
-    P->>API: POST /jobs (drawing, customer, nester profile)
-    API->>FS: store drawing (SHA-256 name)
-    API->>DB: job RECEIVED
-    API->>Q: enqueue job id
-    API-->>P: 202 Accepted + job id
-    Q->>W: job id
-    W->>FS: read drawing
-    W->>W: 1 Ingest → primitives
-    W->>M: 2 label primitives, link dimensions
-    M-->>W: labels + confidences
-    W->>W: 2 build candidate Part IRs
-    W->>W: 3 solve each candidate, drop inconsistent ones
-    alt formed views only
-        W->>W: 4 unfold, re-fold, re-measure
+    U->>C: "Read drawing.pdf and export it"
+    C->>E: initialize, list_tools
+    E-->>C: tools, schemas, workflow instructions
+    C->>M: instructions + request + tool schemas
+    M->>C: call open_drawing(path)
+    C->>E: open_drawing
+    E->>FS: read drawing
+    E-->>C: summary + overview image
+    C->>M: result (images as a user message for chat-completions models)
+    loop read the title block, dimensions and flat view
+        M->>C: get_text / view_region / get_geometry
+        C->>E: tool call
+        E-->>C: text with ids, zoomed images, exact geometry
+        C->>M: results
     end
-    W->>W: 5 manufacturability checks
-    W->>W: 6 write DXF + CSV line + report
-    W->>FS: store artefacts
-    W->>DB: Part IR v1, issues, job AWAITING_REVIEW
+    M->>C: check_part(part)
+    C->>E: check_part
+    E-->>C: issues (block / review / info)
+    opt material or thickness not printed
+        M-->>U: question
+        U->>M: answer
+    end
+    M->>C: overlay_part, then export_dxf(part)
+    C->>E: export_dxf
+    E->>E: check again; refuse if anything blocks
+    E->>FS: DXF, MDF JSON, report, export record
+    E->>E: read the DXF back and verify it
+    E-->>C: paths, verification, items to review
+    C->>M: result
+    M-->>U: what was written, what a person must review
 ```
 
-**Job states**
+For a batch, the model repeats the reading per file and per page, then calls `write_job_file` with the exported `.mdf.json` files. Rules:
 
-```mermaid
-stateDiagram-v2
-    [*] --> RECEIVED
-    RECEIVED --> PROCESSING
-    PROCESSING --> AWAITING_REVIEW: pipeline finished (with or without issues)
-    PROCESSING --> FAILED: system error (bug, timeout)
-    FAILED --> RECEIVED: retry (max 3)
-    AWAITING_REVIEW --> PROCESSING: operator fix → re-solve
-    AWAITING_REVIEW --> APPROVED: no open blocking issue
-    AWAITING_REVIEW --> REJECTED: out of scope or unusable
-    APPROVED --> RELEASED: DXF + job line delivered
-    RELEASED --> [*]
-    REJECTED --> [*]
-```
+- A drawing problem (contradiction, missing thickness, mismatch with the drawing) is an **issue** returned to the model, not an error. The model fixes its reading or asks the user.
+- `export_dxf` runs every check itself. A model cannot export a part with a blocking issue, whatever it claims.
+- Tool errors (a missing file, a schema violation such as `diameter` for `d`) come back as error results with a clear message, so the model can correct the call.
+- `eisen-agent` stops after 80 model turns per user message (`--max-steps`) and reports that it stopped.
 
-Rules:
-
-- A drawing problem (contradiction, missing thickness) is an **issue**, not a failure. The job still reaches review.
-- `FAILED` is only for system errors. It is retried at most 3 times, then alerts the developer.
-- Processing MUST finish within 60 s per drawing on the laptop (NFR-6), or the job fails with `TIMEOUT`.
-
-### 7.3 W2: review and release
+### 7.3 W2: review and approval
 
 ```mermaid
 flowchart TD
-    a["Operator opens part"] --> b["Overlay: original drawing + rebuilt profile<br/>dimensions coloured by source"]
-    b --> c{"Open issues?"}
-    c -- "blocking or review" --> d["Click issue, type correct value<br/>or choose candidate reading"]
-    d --> e["Solver re-runs (< 2 s)"]
-    e --> f["Correction stored:<br/>region, before, after, reason"]
-    f --> c
-    c -- "none open" --> g{"Profile looks right?"}
-    g -- "yes" --> h["Approve: name, time, IR version"]
-    g -- "no, cannot fix" --> i["Reject with reason"]
-    h --> j["Release DXF + job line to nester folder"]
+    a["Operator opens report.md"] --> b["Values and their sources;<br/>items to review; DXF checks"]
+    b --> c{"Anything to review?"}
+    c -- "assumed, scaled, unverifiable text" --> d["Check against the drawing<br/>(overlay image, the drawing itself)"]
+    d --> e{"Correct?"}
+    e -- "no" --> f["Tell the model what is wrong,<br/>or edit the MDF JSON"]
+    f --> g["check + export again"]
+    g --> b
+    e -- "yes" --> h
+    c -- "nothing" --> h["Approve: send DXF + job line to the nester"]
 ```
 
-- Approve MUST be disabled while any blocking issue is open.
-- Every approval writes an immutable audit record: user, timestamp, Part IR version, DXF SHA-256, model and config versions.
-- A released DXF is never overwritten. A change makes a new revision and a new audit record.
+- A part with a blocking issue never reaches this point: no DXF exists for it.
+- Today approval is a person's decision outside Eisen. FR-17 (approval records: who, when, which MDF version and DXF hash) and FR-18 (corrections as training data) are planned for v0.2.
+- Exporting a part again overwrites its files in `eisen_out/`. Keep approved DXFs in the nester's folder, not in `eisen_out/`.
 
-### 7.4 W3: model training and promotion (on the laptop)
+### 7.4 W3: in-house model training (planned, v3)
+
+Kept from version 0.1, with one change: the corpus now comes mainly from approved LLM readings, which carry evidence links between printed text and geometry and are therefore labelled data.
 
 ```mermaid
 flowchart LR
     subgraph data["Data (CPU, ext4 volume)"]
-        syn["Synthetic generator<br/>16 cores"]
-        auto["Auto-labeller<br/>real PDF + approved DXF pairs"]
-        corr["Operator corrections<br/>(from PostgreSQL)"]
+        appr["Approved MDF readings<br/>(text ids → features)"]
+        syn["Synthetic generator<br/>(drawgen.py)"]
+        corr["Operator corrections"]
         man["Dataset manifest<br/>files + SHA-256 + split"]
     end
     subgraph train["Training (GPU, 6 GB)"]
         t["Train classifier + linker<br/>bf16, checkpoint every 15 min"]
-        ml["MLflow: params, metrics,<br/>dataset + code version"]
     end
     subgraph gate["Evaluation"]
-        dv["Dev set (200 real)"]
         gs["Gate set (50 real)"]
-        ok{"Beats current model<br/>and rules baseline,<br/>0 silent errors?"}
+        ok{"Beats the LLM reader<br/>on silent errors and<br/>automation rate?"}
     end
+    appr --> man
     syn --> man
-    auto --> man
     corr --> man
-    man --> t --> ml --> dv --> gs --> ok
-    ok -- "yes" --> reg["Register model version<br/>→ inference"]
-    ok -- "no" --> keep["Keep current model"]
+    man --> t --> gs --> ok
+    ok -- "yes" --> reg["Offer as a reader option"]
+    ok -- "no" --> keep["Keep the LLM reader"]
 ```
 
-Rules:
-
-- Splits are by **customer**, not by drawing, so the gate set measures drawings from unseen drafting habits.
-- The 50-drawing holdout set is evaluated at most once per quarter and never used for tuning.
-- Every model version records the dataset manifest hash, git commit and config hash, so any result can be reproduced.
-- Datasets are streamed from sharded files (for example 1,000 drawings per shard); the full corpus is never loaded into RAM (C-2).
+- Splits are by **customer**, not by drawing.
+- Only drawings from customers who granted training permission enter a manifest (C-9).
 
 ### 7.5 W4: software release
 
 ```mermaid
 flowchart LR
-    c["Commit<br/>(Conventional Commits)"] --> l["Lint + type check<br/>ruff, mypy, eslint"]
-    l --> u["Unit + property tests<br/>pytest, hypothesis"]
+    c["Commit<br/>(one change per commit)"] --> u["Unit + protocol tests<br/>pytest (incl. MCP stdio + HTTP,<br/>eisen-agent with a scripted model)"]
     u --> lic["Licence scan<br/>fail on GPL / AGPL / SSPL"]
-    lic --> ev["Evaluation suite<br/>gate set"]
+    lic --> ev["Evaluation suite<br/>gate set, per model"]
     ev --> dx["DXF conformance<br/>FR-14 checks"]
-    dx --> b["Build Docker image<br/>+ SBOM (CycloneDX)"]
+    dx --> b["Build package<br/>+ SBOM (CycloneDX)"]
     b --> t["Tag SemVer release"]
 ```
 
-A release MUST NOT be tagged if any stage fails, if a silent error appears on the gate set, or if the automation rate or flag precision falls.
+Built today: the test suite. Planned: licence scan, gate-set evaluation, SBOM and packaging.
 
 ## 8. Data architecture
 
-### 8.1 Part IR
+### 8.1 MDF part description
 
-One versioned JSON document per part, validated against a JSON Schema (draft 2020-12). Every numeric value carries its provenance.
+One JSON document per part (`format: "MDF"`, `version: "0.1"`), defined by pydantic models in `schema.py`; `eisen schema` prints its JSON Schema. Unknown keys are errors, so a misspelt field cannot be dropped silently. In version 0.1 of this document it was called the Part IR.
+
+Abridged from `tests/fixtures/mounting_plate.mdf.json`:
 
 ```json
 {
-  "schema_version": "1.0.0",
-  "part_id": "C042-1187-A",
-  "ir_version": 3,
-  "units": "mm",
-  "material": {"grade": "S235JR", "thickness": 2.0, "source": "printed", "region": [612, 40, 700, 52]},
-  "projection": "first_angle",
-  "faces": [{"id": "F0", "outline": "…", "parent": null}],
-  "bends": [{"id": "B1", "faces": ["F0", "F1"], "angle_deg": 90, "direction": "up",
-             "inner_radius": 2.0, "allowance_source": "bend_table:S235-2.0-V16"}],
-  "features": [{"id": "H1", "type": "hole", "face": "F0", "center": [25.0, 15.0], "diameter": 6.6}],
-  "dimensions": [
-    {"id": "D7", "value": 170.0, "kind": "linear", "refs": ["E3", "E9"],
-     "source": "derived", "derivation": "250 - 2 * 40", "confidence": 1.0}
+  "format": "MDF", "version": "0.1", "units": "mm",
+  "part": {"id": "BRK-120-70-5", "revision": "A", "material": "S235JR", "thickness": 5, "declared_mass_kg": 0.32,
+           "evidence": {"material": {"source": "printed", "text_id": "p1:T16"},
+                        "thickness": {"source": "printed", "text_id": "p1:T7"}}},
+  "outline": {"type": "rect", "width": 120, "height": 70,
+              "evidence": {"width": {"source": "printed", "text_id": "p1:T8"},
+                           "height": {"source": "printed", "text_id": "p1:T5"}}},
+  "cutouts": [
+    {"id": "H1", "type": "circle", "x": 15, "y": 55, "d": 6.6,
+     "evidence": {"x": {"source": "printed", "text_id": "p1:T1"},
+                  "y": {"source": "derived", "calc": "70 - 15"},
+                  "d": {"source": "printed", "text_id": "p1:T3"}}},
+    {"id": "H2", "type": "circle", "x": 105, "y": 55, "d": 6.6,
+     "evidence": {"x": {"source": "assumed", "rule": "mirror of H1 about the vertical centre line", "calc": "120 - 15"},
+                  "y": {"source": "derived", "calc": "70 - 15"},
+                  "d": {"source": "printed", "text_id": "p1:T3"}}}
   ],
-  "issues": [{"id": "I2", "severity": "review", "code": "ASSUMED_SYMMETRY",
-              "refs": ["D11"], "status": "open", "resolved_by": null}],
-  "provenance": {"pipeline": "0.4.1", "models": {"classifier": "2027.01.0"}, "config": "sha256:…"}
+  "source": {"file": "samples/mounting_plate.pdf", "page": 1, "view": {"origin": [45.0, 70.0], "scale": 1.0}}
 }
 ```
 
+| Entity | Key fields |
+| --- | --- |
+| Part | `units` (`mm` or `in`), `part` (id, name, revision, material, thickness, quantity, general tolerance, declared mass), `outline`, `cutouts`, `source`, `notes` |
+| Outline | `rect` (width, height, corner radius) or `profile` (start point and line/arc segments) |
+| Cutout | `circle` (x, y, d), `slot` (x, y, length, width, length type, angle), `rect` (centre, width, height, corner radius, angle), `profile` |
+| Evidence | per value: `source` (printed, derived, assumed, scaled), `text_id` or `text`, `calc`, `rule`, `note` |
+| Source | drawing file, page, and `view` (origin and scale on the sheet, rotation) that places the part on the drawing |
+
 Rules:
 
-- `source` is one of `printed`, `derived`, `assumed`, `scaled` and MUST be present on every dimension.
-- A `scaled` value MUST NOT reach a released DXF without explicit operator approval.
-- IR versions are append-only. Issues are never deleted, only resolved with who, when and how.
-- `schema_version` follows SemVer: a breaking change bumps the major version and ships a migration.
+- The part's origin is the outline's lower-left corner, x right, y up; lengths in `units`, angles in degrees counter-clockwise.
+- Every value that is not a default (angle 0, sharp corners) MUST carry evidence; a value without it is flagged `UNSOURCED`.
+- A `scaled` value is always flagged for a person's approval; an `assumed` one is always reviewed.
+- `version` follows SemVer: a breaking change bumps the major version and ships a migration.
 
-### 8.2 Stores and retention
+### 8.2 Files and retention
 
-| Data | Store | Key | Retention |
-| --- | --- | --- | --- |
-| Original drawings | File store | SHA-256 of content | Per customer contract |
-| Part IR versions, issues | PostgreSQL | part_id + ir_version | Life of the system |
-| Released DXF, job CSV, report | File store | SHA-256, linked from audit | Life of the system |
-| Audit records | PostgreSQL, append-only table | Sequence id | Life of the system |
-| Corrections and labels | PostgreSQL | correction id | Life of the system (training data) |
-| Datasets | File store, sharded | Manifest SHA-256 | Until superseded + 1 year |
-| Model checkpoints | File store, tracked in MLflow | Model version | Promoted: permanent; others: 90 days |
+Eisen keeps no database. All state is in files the user controls.
+
+| Data | Where | Name |
+| --- | --- | --- |
+| Original drawings | Wherever the user keeps them | Unchanged |
+| DXF | `eisen_out/` beside the drawing, or `$EISEN_OUT_DIR`, or `out_dir` | `<id>_<material>_<thickness><unit>.dxf` |
+| Exported part description | Same folder | `….mdf.json` |
+| Review report | Same folder | `….report.md` |
+| Check results for the job file | Same folder | `….export.json` |
+| Job file | Path given by the user | CSV |
+
+The model client's conversation history (which the client keeps, not Eisen) holds the drawing images and text the model saw. With a hosted model, the provider's retention terms apply to it.
 
 ### 8.3 Data lineage
 
 ```mermaid
 flowchart LR
-    d["Drawing<br/>sha256"] --> ir["Part IR v1..vn"]
-    cfg["Config<br/>sha256"] --> ir
-    m["Model version"] --> ir
-    ir --> dxf["DXF<br/>sha256"]
-    ir --> c["Corrections"]
-    c --> ds["Dataset manifest"]
-    ds --> m2["Next model version"]
-    dxf --> au["Audit record"]
-    ir --> au
+    d["Drawing<br/>sha256 (open_drawing)"] --> mdf["MDF reading<br/>with evidence"]
+    m["Model + client<br/>(chosen by user)"] --> mdf
+    mdf --> chk["Check results"]
+    chk --> dxf["DXF<br/>(verified)"]
+    mdf --> rep["Report"]
+    chk --> rep
+    dxf --> job["Job CSV row"]
 ```
 
-From any released DXF, the audit record leads back to the drawing, the IR version, the model version and the configuration that produced it.
+Planned with FR-17: record the model name and Eisen version in the export record, so each DXF names the model that read it (NFR-9).
 
 ## 9. Deployment view
 
-### 9.1 Development and training: the laptop
+### 9.1 One machine, chosen model
 
-| Node | Spec | Runs |
-| --- | --- | --- |
-| Windows host | Acer Predator PHN16-71, 15.7 GiB RAM | WSL2, AutoCAD or DWG TrueView for format checks |
-| WSL2 Ubuntu 26.04 | i7-13700HX (24 threads), 12 GB RAM and 16 GB swap after `.wslconfig` change, 922 GB ext4 | All Eisen services, single process in dev; uv environment with Python 3.12 |
-| GPU | RTX 4050 Laptop, 6 GB, CUDA driver 13.5 | Training and inference |
+Eisen installs with `uv sync` into a Python 3.12 environment on Linux, macOS or Windows. How the model is attached is the only difference between installations:
+
+| Setup | Model runs | Drawings leave the machine? | Transport |
+| --- | --- | --- | --- |
+| A: MCP client with a hosted model (Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI, Codex CLI) | Provider's cloud | Yes | stdio |
+| B: LM Studio with a local model | This machine | No | stdio (LM Studio is the MCP client) |
+| C: Open WebUI or another URL-based client | Local or hosted, as configured there | Depends on the model | streamable HTTP (`eisen-mcp --http`) |
+| D: `eisen-agent` with Ollama, LM Studio, llama.cpp or vLLM | This machine, or a GPU server on the local network | No (local network at most) | In-process MCP; HTTP to the model |
+| E: `eisen-agent` with a hosted OpenAI-compatible API | Provider's cloud | Yes | Same as D |
 
 ```mermaid
 flowchart TB
-    subgraph host["Windows host"]
-        acad["AutoCAD / DWG TrueView"]
-        subgraph wsl["WSL2 Ubuntu 26.04 (12 GB RAM)"]
-            app["eisen (API + worker + inference, one process)"]
-            pg[("PostgreSQL")]
-            mlf["MLflow (local file backend)"]
-            data[("~/eisen-data<br/>ext4: drawings, shards, checkpoints")]
+    subgraph m["User's machine"]
+        subgraph py["uv environment (Python 3.12)"]
+            agent["eisen-agent"]
+            srv["eisen-mcp"]
         end
-        gpu["RTX 4050 Laptop 6 GB"]
+        client["MCP client app"]
+        ol["Ollama / LM Studio / llama.cpp"]
+        gpu["GPU (optional)"]
+        files[("drawings, eisen_out/")]
     end
-    app --> pg
-    app --> data
-    app --> gpu
-    mlf --> data
-    app -. "sample DXFs via \\\\wsl$" .-> acad
+    gpusrv["GPU server on the LAN<br/>(optional, vLLM)"]
+    cloud["Hosted model API<br/>(optional)"]
+
+    client -- "stdio" --> srv
+    agent --> srv
+    agent -- "HTTP" --> ol
+    agent -. "HTTP" .-> gpusrv
+    agent -. "HTTPS" .-> cloud
+    client -. "HTTPS" .-> cloud
+    ol --> gpu
+    srv --> files
 ```
 
-Data MUST live on the ext4 volume, not under `/mnt/c`.
+### 9.2 Development: the laptop
 
-### 9.2 Production: single-tenant, on-premises
+| Node | Spec | Runs |
+| --- | --- | --- |
+| Windows host | Acer Predator PHN16-71, 15.7 GiB RAM | WSL2; AutoCAD or DWG TrueView for format checks; optionally Claude Desktop or LM Studio |
+| WSL2 Ubuntu 26.04 | i7-13700HX (24 threads), 12 GB RAM after `.wslconfig` change, 922 GB ext4 | Eisen in a uv environment; Claude Code; Ollama |
+| GPU | RTX 4050 Laptop, 6 GB | Local models (small, §5 of the requirements) |
 
-One Linux server or VM inside the user's network, running Docker Compose: `api`, `worker` (1 per 2 CPU cores), `valkey`, `postgres`, and a reverse proxy with TLS. A GPU is optional: the graph models run on CPU within NFR-6. No outbound internet access is needed at runtime. Backups: nightly PostgreSQL dump and file-store copy, restore tested quarterly.
+A Windows MCP client can start the server inside WSL with `wsl` as its command (see the README). Drawing paths are then WSL paths.
+
+### 9.3 Shared server (planned)
+
+When several operators share one installation, `eisen-mcp --http` runs on a server in the shop's network, next to a local model server (vLLM or Ollama on a GPU machine). The HTTP transport has no authentication today, so it MUST stay on a trusted network or behind a reverse proxy with TLS and authentication until FR-17 brings user accounts. The 0.1 plan (API service, job queue, PostgreSQL for approvals and corrections, React review UI) remains the target for this setup.
 
 ## 10. Cross-cutting concepts
 
 ### 10.1 Units, tolerances and numerics
 
-- Internal unit is the millimetre, as 64-bit floats. Inch drawings are converted at ingest and flagged (exactly 25.4 mm per inch).
+- The part keeps its own unit, mm or inch, from the drawing to the DXF. Conversion, where needed, uses exactly 25.4 mm per inch.
+- Sheet coordinates are millimetres for PDFs and pixels for images, origin at the sheet's lower-left corner, y up. `source.view.scale` converts sheet units to part units.
 - Tolerances used in the system:
 
 | Purpose | Value |
 | --- | --- |
-| Solver closure on printed dimensions | 0.01 mm |
-| Printed versus drawn cross-check | 0.05 mm |
-| Contour closure gap in DXF | 0.001 mm |
-| Arc fitting of curves | 0.01 mm |
-| DXF re-read versus Part IR | 0.001 mm |
-
-- Unspecified tolerances on a drawing follow its title block; if none is stated, assume ISO 2768-1 class m and record it as `assumed`.
-- Angles are degrees in the IR and radians inside formulas (BA = θ × (R + K × T)).
+| Printed or derived value against its evidence | relative 1 × 10⁻⁶ |
+| Reading against drawn vector geometry | 0.05 mm |
+| Unexplained drawn geometry inside the part | lines farther than max(4 × tolerance, 0.1 mm) from every feature |
+| Reading against ink on images | max(1.5 px, 0.1 mm), reported in mm per drawing |
+| Near-equal sizes flagged | within 5% but not equal |
+| DXF read back against the part | relative 1 × 10⁻⁶ (extents, areas) |
 
 ### 10.2 Issues and error handling
 
 | Severity | Meaning | Effect |
 | --- | --- | --- |
-| block | Output would be wrong or unknown | Approve disabled |
-| review | Assumption or doubtful reading | Must be acknowledged |
-| info | Note for the operator | None |
+| block | Output would be wrong or unknown | `export_dxf` refuses |
+| review | Assumption, measurement or doubtful reading | Listed in the report for the person approving |
+| info | Context | Listed in the check results |
 
-Issue codes are stable strings (`SOLVE_CONFLICT`, `MISSING_THICKNESS`, `HOLE_NEAR_BEND`, …) listed in one registry file, so metrics and the UI can count them.
+Issue codes are stable strings. Blocking: `PRINTED_MISMATCH`, `DERIVED_MISMATCH`, `EVIDENCE_INVALID`, `MATERIAL_MISSING`, `THICKNESS_MISSING`, `OUTLINE_INVALID`, `CUTOUT_INVALID`, `GEOMETRY_INVALID`, `CUTOUT_OUTSIDE`, `CUTOUTS_OVERLAP`, `DUPLICATE_ID`, `SOURCE_PAGE`, `PLACEMENT_MISMATCH`, `PLACEMENT_IMPRECISE`, and `DRAWN_MISMATCH` / `INK_MISS` for features with any value not printed. Review: `ASSUMED`, `SCALED_VALUE`, `UNSOURCED`, `PRINTED_NOT_FOUND`, `CALC_NUMBER_NOT_PRINTED`, `COUNT_MISMATCH`, `UNEXPLAINED_GEOMETRY`, `NOTHING_DRAWN_HERE`, `THIN_WEB`, `NEAR_EQUAL`, `THREAD_HOLE`, `MASS_MISMATCH`, `NO_PLACEMENT`, `FRAME_ORIGIN`, `INK_UNCLEAR`, `PART_ID_MISSING`, `QUANTITY_MISSING`, `SOURCE_NOT_FOUND`, and `DRAWN_MISMATCH` / `INK_MISS` for fully printed features. Info: `MASS_OK`, `MASS_NOT_CHECKED`, `RASTER_ONLY`, `TEXT_NOT_VERIFIABLE`.
 
 ### 10.3 Security and confidentiality
 
-- Single tenant; no external AI or cloud API at runtime (NFR-9).
-- TLS on all HTTP traffic; local accounts with roles `planner`, `operator`, `admin`; passwords hashed with Argon2id.
-- Drawings and training data are tagged by customer. Data from a customer without a training permission record MUST NOT enter a dataset manifest; the manifest builder enforces this.
-- Audit table is append-only (no UPDATE or DELETE granted to the application role).
+- **Where drawings go is the installation's choice** (§9.1). With a hosted model, the drawing's text and rendered images go to that provider; with a local model they stay on the machine or the local network. The README states this for each setup.
+- Eisen itself makes no network calls except `eisen-agent`'s requests to the configured model endpoint.
+- API keys are read from the environment (`EISEN_LLM_API_KEY`, `OPENAI_API_KEY`) or the command line, never written to files.
+- `eisen-mcp --http` listens on 127.0.0.1 by default and has no authentication. Binding it to another address exposes the tools, which read and write files the server's user can reach, to the network.
+- Tools read any path the user's account can read; the model chooses the paths. Run Eisen under an account that can reach only the drawings it should.
+- Training data (v3): drawings from a customer without a training permission record MUST NOT enter a dataset manifest.
 
-### 10.4 Configuration as data
+### 10.4 Configuration
 
-Shop knowledge is versioned YAML, validated by JSON Schema at load, with its hash stored in every IR:
+| Setting | Where |
+| --- | --- |
+| Model endpoint, model name, API key | `eisen-agent` options or `EISEN_LLM_BASE_URL`, `EISEN_LLM_MODEL`, `EISEN_LLM_API_KEY` |
+| MCP registration | The client's MCP settings (`.mcp.json` for Claude Code in this repository) |
+| Output folder | `out_dir`, or `$EISEN_OUT_DIR`, or `eisen_out/` beside the drawing |
+| Nester profile | `profile` on `export_dxf`: `default`, `r12`, `circles-as-polylines`; defined in `dxf.py` |
 
-- `rules/manufacturability.yaml` — rule id, condition, threshold, severity
-- `bend_tables/<material>.yaml` — thickness, die opening, angle → bend deduction
-- `profiles/<nester>.yaml` — DXF version, layer names, ACI colours, contour direction
+Planned (0.1 plan, still valid): shop rules, bend tables and nester profiles as versioned YAML validated by JSON Schema.
 
 ### 10.5 DXF output conformance
 
-As specified in FR-14: AC1015 ASCII, `$INSUNITS = 4`, only LINE, ARC, CIRCLE, LWPOLYLINE and TEXT, closed contours, true arcs, layers `CUT_OUTER`, `CUT_INNER`, `BEND_UP`, `BEND_DOWN`, `ETCH` mapped per profile. Every file is re-read with ezdxf and audited before release.
+As specified in FR-14: AC1015 ASCII, `$INSUNITS` 4 (mm) or 1 (inch), only LWPOLYLINE, CIRCLE and etch TEXT, closed contours with true arcs, layers `CUT_OUTER`, `CUT_INNER` and `ETCH` mapped per profile. Every file is read back with ezdxf and checked before the tool reports success.
 
 ### 10.6 Observability
 
-- Structured JSON logs with `job_id`, `part_id` and stage on every line.
-- Metrics per stage: duration, issue counts by code, model confidence histogram.
-- Weekly report: automation rate, flag precision, corrections per customer.
+- The server logs warnings to stderr; library chatter (pdfminer, ezdxf, Pillow) is silenced.
+- `eisen-agent` prints each tool call to stderr, so the user sees what the model is doing.
+- Each export writes `….export.json` with issue counts, the profile and the DXF verification result.
 
 ### 10.7 Engineering standards
 
 | Area | Standard |
 | --- | --- |
-| Python style | PEP 8, enforced by ruff; type hints checked by mypy (strict on `core/`) |
-| TypeScript | ESLint + Prettier |
-| Tests | pytest; hypothesis for geometry and solver property tests; ≥ 90% line coverage on `core/` |
-| API | OpenAPI 3.1, generated by FastAPI; versioned under `/api/v1` |
-| Versions | Semantic Versioning 2.0.0 for code, schema and models (models: `YYYY.MM.n`) |
-| Commits | Conventional Commits 1.0.0 |
-| Decisions | One ADR per decision in `docs/adr/`, Michael Nygard format |
-| Supply chain | CycloneDX SBOM per release; licence scan in CI |
+| Python style | PEP 8; type hints throughout |
+| Tests | pytest; geometry, units, sheet loading, checks, DXF, the MCP protocol over stdio and HTTP, and `eisen-agent` against a scripted model |
+| Versions | Semantic Versioning 2.0.0 for the package and the MDF schema |
+| Commits | One logical change per commit, under the author's name |
+| Supply chain | Licence of every dependency noted in `pyproject.toml`; CycloneDX SBOM per release (planned) |
 
 ## 11. Architecture decisions
 
 | ADR | Decision | Status | Main reason |
 | --- | --- | --- | --- |
-| 001 | Models label; a deterministic solver produces all geometry | Accepted | Every output value is provable |
-| 002 | Lift vector geometry first; rebuild from dimensions only as fallback | Accepted | Exact and cheap on CAD-exported PDFs |
-| 003 | AutoCAD 2000 DXF (AC1015) as the only output format; no DWG output | Accepted | Opens in every AutoCAD since 2000 and in almost all nesters; no DWG licence |
-| 004 | Nester differences as configuration profiles | Accepted | No code change per customer or machine |
-| 005 | No vision model in v1; ≤ 4B with QLoRA from v3 | Accepted | Vector PDF text is extractable; 6 GB VRAM limit |
-| 006 | In-house solver on SciPy | Accepted | Core IP; open-source solvers are GPL or LGPL |
-| 007 | Mandatory human approval before release | Accepted | Material safety and trust |
-| 008 | Valkey instead of Redis; no MinIO | Accepted | Redis 7.4+ and MinIO licences break C-10 |
-| 009 | Single process on the laptop, containers in production, same stage contracts | Accepted | Saves RAM in dev without a second architecture |
+| 001 | The model reads; deterministic code checks and writes all geometry | Accepted (revised) | Every output value is provable |
+| 002 | Check readings against the drawn vector geometry first, ink on images | Accepted | Exact and cheap on CAD-exported PDFs |
+| 003 | AutoCAD 2000 DXF (AC1015) as the output format; no DWG output | Accepted | Opens in every AutoCAD since 2000 and in almost all nesters; no DWG licence |
+| 004 | Nester differences as output profiles | Accepted | No code change per customer or machine |
+| 005 | No vision model in v1; ≤ 4B with QLoRA from v3 | Superseded by 011 | A general LLM reads now; in-house models are v3 research |
+| 006 | In-house solver on SciPy | Deferred | The evidence checks replace solving for flat parts; needed again for unfolding |
+| 007 | Mandatory human approval before cutting | Accepted | Material safety and trust |
+| 008 | Valkey instead of Redis; no MinIO | Deferred with the server stack | Still applies if the server stack is built |
+| 009 | Single process locally | Accepted (revised) | Eisen is one package; a server is optional |
+| 010 | Every value carries evidence; export refuses while anything blocks | Accepted | A model's confidence is not evidence |
+| 011 | A general LLM is the reader until in-house models beat it on the gate set | Accepted | Works without a training corpus; approved readings become that corpus |
+| 012 | Expose the tools over MCP (stdio and streamable HTTP); connect models without an MCP client through an OpenAI-compatible loop (`eisen-agent`) | Accepted | One interface for Claude, other hosted models and local models |
+| 013 | Data locality is an installation choice; local models are first-class | Accepted | NFR-9 for shops that require it, without excluding hosted models where allowed |
+| 014 | No database in v0.1; files are the interface | Accepted | Simple install; approval records come with FR-17 |
 
 ## 12. Quality scenarios
 
 | ID | Quality | Scenario | Expected response |
 | --- | --- | --- | --- |
-| QS-1 | Correctness | A printed 120 is misread as 170 | Cross-check against drawn geometry raises `PRINTED_DRAWN_MISMATCH` (block) |
-| QS-2 | Correctness | Two printed dimensions contradict | `SOLVE_CONFLICT` names both; nothing is averaged |
-| QS-3 | Traceability | A blank is scrapped two months later | Audit record yields drawing, IR version, approver, model and config within one query |
-| QS-4 | Interoperability | A new nester needs R12 and other layer names | New profile YAML only; no code change |
-| QS-5 | Efficiency | Operator fixes a hole diameter | Re-solve and redraw in under 2 s |
-| QS-6 | Trainability | Retrain the classifier on 50,000 synthetic + 200 real drawings | Fits in 6 GB VRAM and 12 GB RAM; resumes from the last checkpoint after interruption |
-| QS-7 | Confidentiality | A customer has not granted training permission | Their drawings are processed but never enter a dataset manifest |
+| QS-1 | Correctness | The model reads a printed 120 as 170 | `PRINTED_MISMATCH` against the cited text (block); `DRAWN_MISMATCH` against the drawn lines |
+| QS-2 | Correctness | The model invents a hole position | No evidence: `UNSOURCED` (review); off the drawn circle: `DRAWN_MISMATCH` (block when not printed) |
+| QS-3 | Correctness | The model misses a hole | Thick drawn circle inside the part: `UNEXPLAINED_GEOMETRY`; `4×` callout with three holes: `COUNT_MISMATCH` |
+| QS-4 | Correctness | The model claims success but a check blocks | `export_dxf` refuses and writes nothing |
+| QS-5 | Model independence | The shop moves from a hosted model to Ollama | Change `--base-url` and `--model`; no code change; same checks |
+| QS-6 | Confidentiality | A customer forbids sending drawings out | Use setup B or D (§9.1); no outbound traffic |
+| QS-7 | Interoperability | A new nester needs R12 | `profile="r12"`; no change to the reading |
+| QS-8 | Robustness | A small local model sends malformed tool arguments | The tool result says what is wrong; the model retries; the conversation continues |
+| QS-9 | Context limits | A small local model's context fills with images | Only the newest images are kept (`--keep-images`) |
 
 ## 13. Risks and technical debt
 
@@ -536,51 +565,57 @@ The full risk register is in the [system design](03-system-design.md#risks-and-m
 
 | Risk | Mitigation |
 | --- | --- |
-| RAM exhaustion on the laptop during training or PDF parsing | Sharded streaming, 4–6 data workers, raised WSL limit, per-job memory cap |
-| A model update silently lowers quality | Promotion gate in W3; previous model kept for rollback |
-| Schema drift between stages | Single JSON Schema, validated at every stage boundary |
-| Nester rejects a DXF that passes FR-14 | One-time import test per profile; sample files kept as regression fixtures |
-| Single-process dev diverges from production | Same stage code and contracts; CI runs the containerised build |
+| Weak local models misread or loop | Checks block wrong values; `--max-steps`; measure each model on the gate set before production use |
+| A model with no vision reads only text | `--no-images`; the reader works from the text layer and vector geometry; scans need vision |
+| Differences between OpenAI-compatible servers (tool-call format, `$defs` support) | `eisen-agent` accepts arguments as a string or an object, and inlines schema references on request (`--inline-refs`); tested against a scripted model; test each server once |
+| HTTP transport exposed without authentication | Localhost by default; document the risk; authentication with FR-17 |
+| No approval record yet | FR-17 in v0.2 |
+| Hosted model receives confidential drawings | README and §10.3 state it per setup; local setups available |
 
 ## 14. Repository layout
 
 ```text
 eisen/
-├── docs/                    01 requirements, 02 architecture, 03 design, adr/
-├── schemas/                 part_ir.schema.json, config schemas
-├── config/                  rules/, bend_tables/, profiles/
+├── docs/                    01 requirements, 02 architecture, 03 design
+├── samples/                 generated sample drawings (PDF)
+├── scripts/mcp_call.py      call one tool over a real MCP connection
 ├── src/eisen/
-│   ├── core/                Part IR types, units, tolerances, issue registry
-│   ├── ingest/              pdf.py, dxf.py, raster.py (v3)
-│   ├── interpret/           graph builder, labeler interface, rule parser
-│   ├── solve/               constraint solver, rank analysis
-│   ├── unfold/              bend tree, bend tables
-│   ├── check/               manufacturability rules engine
-│   ├── output/              dxf_writer.py, job_csv.py, report.py
-│   ├── api/                 FastAPI app
-│   └── worker/              job runner
-├── ml/
-│   ├── synth/               synthetic drawing generator
-│   ├── autolabel/           PDF + DXF pair matcher
-│   ├── train/               classifier, linker
-│   └── eval/                metrics, gate runner
-├── ui/                      React review workstation
-├── tests/                   unit, property, golden DXF fixtures
-└── deploy/                  Dockerfiles, compose.yaml
+│   ├── sheet.py             PDF and image loading, primitives, rendering
+│   ├── units.py             printed-number parser, unit and scale hints
+│   ├── schema.py            MDF part description
+│   ├── geometry.py          contours, placement on the sheet
+│   ├── validate.py          evidence, geometry and plausibility checks
+│   ├── crosscheck.py        reading against drawn lines (PDF) or ink (images)
+│   ├── dxf.py               DXF writer, nester profiles, verifier
+│   ├── report.py            review report, job CSV
+│   ├── server.py            eisen-mcp: MCP tools, instructions, prompt
+│   ├── agent.py             eisen-agent: OpenAI-compatible model connector
+│   ├── cli.py               eisen command line
+│   ├── drawgen.py           synthetic drawings for tests and samples
+│   └── samples.py           sample drawing set
+├── tests/                   unit, protocol and agent tests; fixtures
+├── .mcp.json                Claude Code registration
+└── pyproject.toml           package, dependencies (with licences), commands
 ```
 
 ## 15. Glossary
 
 | Term | Meaning |
 | --- | --- |
-| Part IR | The versioned JSON record of one part, shared by all stages |
-| Flat pattern / blank | The unfolded 2D profile that is cut before bending |
-| Primitive | One line, arc, circle or text item extracted from a drawing |
-| Silent error | A deviation above tolerance in a released DXF that the system did not flag |
+| MDF | Eisen's JSON part description; every value carries evidence. Called Part IR in version 0.1 of these documents. |
+| Evidence | Where a value came from: printed, derived, assumed or scaled |
+| Reader / model | The LLM that reads the drawing through Eisen's tools |
+| MCP | Model Context Protocol: the open protocol through which a model client calls tools |
+| MCP client | The application that runs the model and calls the tools (Claude Code, LM Studio, …) |
+| `eisen-agent` | Eisen's own client for models that speak the OpenAI chat-completions API |
+| Chat-completions endpoint | An HTTP API in OpenAI's format (`/v1/chat/completions`), offered by Ollama, LM Studio, llama.cpp, vLLM and many hosted providers |
+| Sheet coordinates | Positions on the drawing: mm for PDFs, pixels for images, origin lower-left, y up |
+| View | Where the part sits on the sheet: origin, scale, rotation |
+| Flat pattern / blank | The 2D profile that is cut |
+| Silent error | A deviation above tolerance in an exported DXF that the system did not flag |
 | Automation rate | Share of parts approved with no edit |
 | Flag precision | Share of raised issues that were real problems |
-| BA, BD, K-factor | Bend allowance, bend deduction, neutral-axis position as a fraction of thickness |
-| Gate set | 50 real drawings used to decide releases and model promotion |
+| Gate set | 50 real drawings used to decide releases and which models may be used |
 | Nester profile | Configuration describing what one nesting package expects from a DXF |
 
 ## 16. Referenced standards
@@ -590,13 +625,15 @@ eisen/
 | ISO/IEC/IEEE 42010:2022 | Architecture description concepts |
 | arc42, C4 model | Document structure and diagrams |
 | RFC 2119, RFC 8174 | Requirement keywords |
+| Model Context Protocol specification | Reader tool interface (stdio, streamable HTTP) |
+| OpenAI chat-completions API (de facto) | `eisen-agent` model interface |
 | Autodesk DXF Reference (AutoCAD 2000, AC1015) | Output format |
 | ISO 32000 | PDF input |
-| ISO 128 series, ISO 129-1 | Technical drawing and dimensioning conventions read by the interpreter |
+| ISO 128 series, ISO 129-1 | Technical drawing and dimensioning conventions |
 | ISO 5456-2, ASME Y14.3 | First- and third-angle projection |
-| ISO 2768-1 | Default general tolerances when none are stated |
+| ISO 2768-1 | General tolerances when none are stated |
 | ASME Y14.5 | Dimensioning and tolerancing on US drawings |
 | RFC 4180 | Job CSV |
-| JSON Schema 2020-12, OpenAPI 3.1 | IR and API contracts |
-| Semantic Versioning 2.0.0, Conventional Commits 1.0.0 | Versioning and commit history |
+| JSON Schema 2020-12 | MDF contract |
+| Semantic Versioning 2.0.0 | Versioning |
 | CycloneDX | Software bill of materials |
