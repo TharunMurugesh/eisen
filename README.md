@@ -401,3 +401,7 @@ uv run eisen samples samples/          # regenerate the sample drawings
 - [docs/01-requirements-specification.md](docs/01-requirements-specification.md): requirements with their status, the DXF specification, constraints
 - [docs/02-architecture-and-workflow.md](docs/02-architecture-and-workflow.md): architecture, workflows, data, deployment per model setup
 - [docs/03-system-design.md](docs/03-system-design.md): design of each stage, reader options, evaluation, risks, roadmap
+
+## Licence
+
+Apache License 2.0: see [LICENSE](LICENSE).

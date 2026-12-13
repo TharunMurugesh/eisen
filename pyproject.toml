@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Reads sheet metal drawings into a verified part description (MDF JSON) and writes nesting-ready DXF. An LLM (Claude, another hosted model or a local one) does the reading through an MCP server; deterministic code checks the reading and writes the file."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "Proprietary" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = [
     "mcp>=2.3",           # MIT, official MCP Python SDK (v2 API: MCPServer, Client)
     "pdfminer.six>=20260107",  # MIT, PDF vectors and text (line widths scaled by the CTM)

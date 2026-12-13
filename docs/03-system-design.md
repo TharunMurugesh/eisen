@@ -213,11 +213,11 @@ No DXF reaches nesting without a person approving it.
 
 Track corrections per customer and per model. Drafting habits cluster by customer, so one rule often fixes a whole customer's drawings; model weaknesses cluster too.
 
-## Licensing for a proprietary product
+## Licensing
 
-A closed-source system can be built entirely from permissive components. The model is chosen per installation and is not part of the product.
+Eisen is open source under the [Apache License 2.0](../LICENSE). Everything it ships with is permissive too, so anyone, Eisen's own authors included, may build a closed product on it. The model is chosen per installation and is not part of the product.
 
-| Component | Role | Licence | Use in a closed system |
+| Component | Role | Licence | Use in a closed product |
 | --- | --- | --- | --- |
 | MCP Python SDK | Tool server and client | MIT | Safe |
 | httpx2 | Model API calls in `eisen-agent` | BSD-3 | Safe |
@@ -280,7 +280,7 @@ Customer drawings are confidential. Where they go depends on the model the insta
 | Compute | Eisen's tools run on CPU. A local model wants a GPU; the 6 GB laptop runs small models (requirements §5), and a larger GPU on the network can serve the whole shop. |
 | Packaging | Python package with three commands (`eisen`, `eisen-mcp`, `eisen-agent`). Installer for non-developers: open (requirements §8). |
 
-**Protecting your code:** if you install the system at a customer site, plain Python is readable. Either keep the core as a service you host (`eisen-mcp --http`, behind authentication), or compile it with Cython or Nuitka and add licence keys.
+**What needs protecting is the drawings, not the code.** The code is open source. Customer drawings sent to a hosted Eisen server stay in that server's workspace folders until they expire (see Hosting in the README).
 
 ## Risks and mitigations
 
