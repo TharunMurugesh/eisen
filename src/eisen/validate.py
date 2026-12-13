@@ -16,7 +16,7 @@ from pathlib import Path
 import shapely
 
 from .crosscheck import ink_crosscheck, vector_crosscheck
-from .geometry import Contour, mass_kg, net_area, part_contours
+from .geometry import Contour, density_for, mass_kg, net_area, part_contours
 from .schema import FIELD_KIND, Evidence, Part, ProfileOutline, RectOutline, required_params
 from .sheet import Page, Sheet, load_sheet
 from .units import Reading, convert, mm_per_unit, normalize_text, parse_dimension_text
@@ -422,8 +422,19 @@ def check_part(part: Part, sheet: Sheet | None = None, tol_mm: float = 0.05) -> 
                 issues.append(Issue("review", "MASS_MISMATCH",
                                     f"Computed mass {kg:.3f} kg ({label}, {rho} g/cm³) does not match the printed {info.declared_mass_kg} kg "
                                     f"(allowed ±{allowed:.3f} kg). A dimension, the thickness or a feature may be misread.", []))
-    elif info.declared_mass_kg:
-        issues.append(Issue("info", "MASS_NOT_CHECKED", "No density known for this material, so the printed mass was not checked.", []))
+    elif info.material:
+        known = density_for(info.material)
+        if known is None:
+            summary["material_class"] = "unknown"
+            issues.append(Issue("review", "MATERIAL_UNRECOGNISED",
+                                f"Material '{info.material}' is not in Eisen's material table, so its class and density are unknown "
+                                "and nothing was assumed for it. Check the material as printed"
+                                + ("; the printed mass was not checked." if info.declared_mass_kg else "."), ["part"]))
+        else:
+            summary["material_class"] = known[1]
+            if info.declared_mass_kg:
+                issues.append(Issue("info", "MASS_NOT_CHECKED",
+                                    f"'{info.material}' is {known[1]}, which has no single density, so the printed mass was not checked.", []))
 
     # against the drawing. Features with values that are not printed have the drawing as their only
     # evidence, so a disagreement with it blocks export.

@@ -276,3 +276,11 @@ def test_raster_misread_outline_is_not_taken_for_a_placement_error(drawings, mp_
 def test_printed_text_matches_whole_numbers_only(want, text, found):
     from eisen.validate import _within_text
     assert bool(_within_text(want).search(text)) is found
+
+
+def test_unknown_material_is_reported_not_replaced(mp_reading):
+    r = mutate(mp_reading, lambda d: d["part"].update(material="UNOBTAINIUM 9"))
+    assert "MATERIAL_UNRECOGNISED" in codes(r, "review")
+    assert "mass" not in r.summary and r.summary["material_class"] == "unknown"
+    r = mutate(mp_reading, lambda d: d["part"].update(material="RUBBER"))
+    assert "MASS_NOT_CHECKED" in codes(r, "info") and "MATERIAL_UNRECOGNISED" not in codes(r)

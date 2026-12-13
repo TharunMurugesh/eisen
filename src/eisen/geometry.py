@@ -305,20 +305,39 @@ def from_sheet_fn(view: View):
 
 # ---- mass ---------------------------------------------------------------------------------
 
-_DENSITIES = [  # g/cm³, matched against the printed material
-    (r"1\.43|1\.44|1\.45|stainless|inox|v2a|v4a|\b30[1-9]\b|\b31[0-9]L?\b|\bAISI\b|\bSS\b", 7.95, "stainless steel"),
-    (r"alu|\bAl\w*|\b[1-7]0\d\d\b|AW-|EN AW", 2.70, "aluminium"),
-    (r"cuzn|brass|messing|\bMS\d\d", 8.50, "brass"),
-    (r"\bcu\b|copper|kupfer|Cu-ETP|CW00", 8.96, "copper"),
-    (r"titan", 4.51, "titanium"),
-    (r"\bS2\d\d|\bS3\d\d|\bS4\d\d|\bS5\d\d|\bS6\d\d|\bS7\d\d|\bDC0\d|\bDD1\d|\bDX5\d|\bST\s?\d\d|\b1\.0\d\d\d|\bA36\b|\bA1011\b|\b10[1-4]\d\b|steel|stahl|\bCRS\b|\bHRS\b|galv", 7.85, "steel"),
+# Material classes, matched against the material as printed. Order matters: the national steel
+# standards come first, so "IS 2062" or "SS400" is never read as an aluminium alloy number or as
+# stainless. A material that matches nothing is unknown: it is reported as such, never replaced by a
+# class that looks close. Non-metals have no single density (rubber compounds range from about 0.9 to
+# 1.6 g/cm³), so they are recognised but their mass is not checked.
+_MATERIALS = [  # (pattern, density g/cm³ or None, class)
+    # structural and sheet steels by standard: IS 2062 (E250...), EN 10025, ASTM, JIS, DIN, GOST
+    (r"\bIS\s*[:\-]?\s*(2062|1079|513|10748|11513)\b|\bE\s?(250|275|300|350|410|450)\b|\bFe\s?(360|410|430|490|510)\b"
+     r"|\bS\s?(185|235|275|355|420|460|690)\w*|\bSS\s?(330|400|490|540)\b|\bSPH?C\w*|\bSAPH\d+"
+     r"|\bA\s?(36|283|285|516|572|1008|1011)\b|\bST\s?-?\s?(12|13|14|33|37|44|52)\b|\bDC0\d|\bDD1\d|\bDX5\d|\b1\.0\d\d\d"
+     r"|\bC(R|H)CA\b|\bHRP?O?\b|\bCRS\b|\bHRS\b|\bM\.?\s?S\.?(?=\s|$|\b(plate|sheet))|\bmild steel|\bG\.?I\.?\b|galv"
+     r"|\b10[1-4]\d\b", 7.85, "steel"),
+    (r"\b1\.4[0-9]{3}\b|stainless|inox|\bv[24]a\b|\bSS\s?-?\s?(30[1-9]|31[0-9]|321|347|409|410|430)L?\b|\bAISI\b"
+     r"|\b30[1-9]L?\b|\b31[0-9]L?\b|\bSUS\s?\d+|\bSS\b", 7.95, "stainless steel"),
+    (r"alumin|\bAl\s?(Mg|Si|Zn|Cu|Mn)\w*|\bAl\s?99|\bEN\s?AW\b|\bAW-|\bAA\s?\d{4}\b"
+     r"|\b(1050|1060|1100|1200|2014|2017|2024|3003|3103|3105|5005|5052|5083|5086|5182|5754|6005|6060|6061|6063|6082|7020|7075)(A|-[THO]\d*)?\b",
+     2.70, "aluminium"),
+    (r"cuzn|brass|messing|\bMS\s?\d\d\b|\bC2[67]\d{3}\b", 8.50, "brass"),
+    (r"\bcu\b|copper|kupfer|Cu-ETP|\bCW00\d|\bC1[01]\d{3}\b", 8.96, "copper"),
+    (r"titan|\bTi\s?6\s?Al|\bGr(ade)?\.?\s?[25]\b", 4.51, "titanium"),
+    (r"steel|stahl|\bacier\b", 7.85, "steel"),
+    (r"rubber|neoprene|\bEPDM\b|\bNBR\b|nitrile|viton|\bFKM\b|silicone|\bCR\b", None, "rubber"),
+    (r"\bPTFE\b|teflon|\bnylon\b|\bPA\s?6|\bPOM\b|delrin|\bUHMW|\bHDPE\b|\bPVC\b|polycarbonate|\bPC\b|acrylic|\bPMMA\b"
+     r"|\bfib(re|er)\b|\bcork\b|\bfelt\b|gasket", None, "non-metal"),
 ]
 
 
-def density_for(material: str | None) -> tuple[float, str] | None:
+def density_for(material: str | None) -> tuple[float | None, str] | None:
+    """(density in g/cm³, material class) for a printed material; density is None for non-metals.
+    None if the material is not recognised: unknown, never a guess."""
     if not material:
         return None
-    for rx, rho, label in _DENSITIES:
+    for rx, rho, label in _MATERIALS:
         if re.search(rx, material, re.I):
             return rho, label
     return None
@@ -331,7 +350,7 @@ def net_area(outline: Contour, cuts: list[Contour]) -> float:
 def mass_kg(part: Part, outline: Contour, cuts: list[Contour]) -> tuple[float, float, str] | None:
     """Mass from geometry, thickness and the material's density: (kg, density, material class)."""
     d = density_for(part.part.material)
-    if d is None or part.part.thickness is None:
+    if d is None or d[0] is None or part.part.thickness is None:
         return None
     rho, label = d
     u = mm_per_unit(part.units)

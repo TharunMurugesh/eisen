@@ -84,6 +84,10 @@ def test_mass_and_density(parts):
     assert density_for("AlMg3")[1] == "aluminium"
     assert density_for("DC01")[1] == "steel"
     assert density_for("unobtainium") is None
+    assert density_for("IS:2062") == (7.85, "steel")  # not an aluminium alloy number
+    assert density_for("SS400")[1] == "steel" and density_for("SS304")[1] == "stainless steel"
+    assert density_for("RUBBER") == (None, "rubber")
+    assert density_for("alloy") is None and density_for("all") is None
 
 
 def test_inch_part_mass_uses_inches(parts):
