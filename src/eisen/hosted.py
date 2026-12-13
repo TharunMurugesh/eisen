@@ -12,7 +12,6 @@ A hosted server can't see the files on the user's computer or phone, and the fil
 
 from __future__ import annotations
 
-import html
 import os
 import re
 import secrets
@@ -26,11 +25,11 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
-from . import sheet
+from . import pages, sheet
+from .pages import OUT_FOLDER
 from .sheet import DRAWING_EXTENSIONS
 
 WORKSPACE_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
-OUT_FOLDER = "eisen_out"
 
 
 @dataclass
@@ -157,87 +156,10 @@ INSTRUCTIONS = """
 This server is hosted: it can't see files on the user's computer or phone. Drawings are uploaded to a workspace.
 If the user hasn't given you a workspace (an id, or a link like {url}/w/<id>), call new_workspace and give them its link
 to upload the drawings; then list_drawings('<id>') gives their paths, '<id>/<file>'. Exports and job files come back with
-download links: give those to the user. A workspace is deleted {days:g} days after it was last used."""
+download links: give those to the user. A workspace is deleted {days:g} days after it was last used, or sooner if the server restarts."""
 
 
-# ---- web pages --------------------------------------------------------------------------------------------
-
-_STYLE = """
-body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#1d2125}
-h1{font-size:1.5rem;margin-bottom:.2rem}h2{font-size:1.1rem;margin-top:2rem}
-code,.mono{font-family:ui-monospace,monospace;font-size:.9em;background:#f1f3f5;padding:.1rem .3rem;border-radius:4px;word-break:break-all}
-.drop{border:2px dashed #adb5bd;border-radius:8px;padding:1.5rem;text-align:center;margin:1rem 0}
-.drop.on{border-color:#1c7ed6;background:#e7f5ff}
-button,.btn{font:inherit;padding:.45rem .9rem;border-radius:6px;border:1px solid #1c7ed6;background:#1c7ed6;color:#fff;cursor:pointer;text-decoration:none}
-button.plain{background:#fff;color:#1c7ed6}button.danger{background:#fff;color:#c92a2a;border-color:#c92a2a}
-ul{padding-left:1.2rem}li{margin:.25rem 0}.muted{color:#6c757d;font-size:.9rem}
-textarea{width:100%;font:inherit;font-size:.9rem;padding:.5rem;box-sizing:border-box}
-"""
-
-
-def _page(title: str, body: str) -> HTMLResponse:
-    doc = (f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-           f"<meta name='robots' content='noindex'><title>{html.escape(title)}</title><style>{_STYLE}</style></head><body>{body}</body></html>")
-    return HTMLResponse(doc, headers={"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
-
-
-def _home(h: Hosting, base: str) -> HTMLResponse:
-    return _page("Eisen", f"""
-<h1>Eisen</h1>
-<p>Turns sheet metal drawings (PDF or image) into a verified part description and a nesting-ready DXF. Your AI assistant
-reads the drawing; Eisen measures, checks and writes the files.</p>
-<h2>1. Connect</h2>
-<p>Add this address as a custom connector (Claude: Settings → Connectors → Add custom connector). It then works in
-Claude on the web, the desktop app and the phone.</p>
-<p><code>{html.escape(base)}/mcp</code></p>
-<h2>2. Upload drawings</h2>
-<p>Start a workspace, upload the drawings and paste the line it gives you into the chat. Or just ask the assistant:
-it can make a workspace and send you the upload link.</p>
-<form method="post" action="/w"><button>Start a workspace</button></form>
-<p class="muted">Anyone with a workspace's link can open it, so share it only with people who may see the drawings.
-Workspaces are deleted {h.keep_days:g} days after their last use. Eisen is open source (Apache-2.0).</p>""")
-
-
-def _workspace_page(h: Hosting, ws: str, d: Path, base: str) -> HTMLResponse:
-    drawings = sorted(p for p in d.iterdir() if p.is_file() and p.suffix.lower() in DRAWING_EXTENSIONS)
-    out = d / OUT_FOLDER
-    outputs = sorted(p for p in out.iterdir() if p.is_file()) if out.is_dir() else []
-    tell = f"My drawings are in eisen workspace {ws}" + (": " + ", ".join(f"{ws}/{p.name}" for p in drawings) if drawings else "")
-    files = "".join(f"<li><a href='/files/{quote(ws)}/{quote(p.name)}'>{html.escape(p.name)}</a> "
-                    f"<span class='muted'>{p.stat().st_size / 1e6:.1f} MB</span></li>" for p in drawings) or "<li class='muted'>None yet</li>"
-    made = "".join(f"<li><a href='/files/{quote(ws)}/{OUT_FOLDER}/{quote(p.name)}' download>{html.escape(p.name)}</a></li>"
-                   for p in outputs) or "<li class='muted'>Nothing exported yet</li>"
-    return _page(f"Eisen workspace {ws[:6]}…", f"""
-<h1>Eisen workspace</h1>
-<p class="muted">Bookmark this page: it is the only way back to these files. Deleted {h.keep_days:g} days after the last use.</p>
-<div class="drop" id="drop"><p>Drop PDFs or images here</p>
-<input type="file" id="pick" multiple accept="{','.join(sorted(DRAWING_EXTENSIONS))}"><p id="status" class="muted"></p></div>
-<h2>Drawings</h2><ul>{files}</ul>
-<h2>Tell your assistant</h2>
-<textarea id="tell" rows="3" readonly>{html.escape(tell)}</textarea>
-<p><button class="plain" onclick="navigator.clipboard.writeText(document.getElementById('tell').value);this.textContent='Copied'">Copy</button></p>
-<h2>Exported files</h2><ul>{made}</ul>
-<p><button class="plain" onclick="location.reload()">Refresh</button></p>
-<h2>Connector</h2><p><code>{html.escape(base)}/mcp</code></p>
-<form method="post" action="/w/{ws}/delete" onsubmit="return confirm('Delete this workspace and every file in it?')">
-<button class="danger">Delete workspace</button></form>
-<script>
-const max={h.max_file_mb:g}*1e6, st=document.getElementById('status'), drop=document.getElementById('drop');
-async function send(files){{
-  for (const f of files){{
-    if (f.size>max){{st.textContent=f.name+' is over {h.max_file_mb:g} MB';continue;}}
-    st.textContent='Uploading '+f.name+'…';
-    const r=await fetch('/w/{ws}/files/'+encodeURIComponent(f.name),{{method:'PUT',body:f}});
-    if(!r.ok){{st.textContent=f.name+': '+await r.text();return;}}
-  }}
-  location.reload();
-}}
-document.getElementById('pick').onchange=e=>send(e.target.files);
-drop.ondragover=e=>{{e.preventDefault();drop.classList.add('on')}};
-drop.ondragleave=()=>drop.classList.remove('on');
-drop.ondrop=e=>{{e.preventDefault();drop.classList.remove('on');send(e.dataTransfer.files)}};
-</script>""")
-
+# ---- routes -----------------------------------------------------------------------------------------------
 
 def _base(h: Hosting, request: Request) -> str:
     return h.public_url or str(request.base_url).rstrip("/")
@@ -255,7 +177,7 @@ def register(server) -> None:
 
     @server.custom_route("/", methods=["GET"])
     async def home(request: Request) -> Response:
-        return _home(cfg(), _base(cfg(), request))
+        return pages.home(_base(cfg(), request), cfg().keep_days)
 
     @server.custom_route("/health", methods=["GET"])
     async def health(request: Request) -> Response:
@@ -270,9 +192,9 @@ def register(server) -> None:
         ws = request.path_params["ws"]
         d = cfg().workspace(ws)
         if d is None:
-            return _page("Eisen", "<h1>No such workspace</h1><p>It may have expired. <a href='/'>Start a new one</a>.</p>")
+            return pages.page("Eisen", "<h1>No such workspace</h1><p>It may have expired. <a href='/'>Start a new one</a>.</p>")
         os.utime(d)
-        return _workspace_page(cfg(), ws, d, _base(cfg(), request))
+        return pages.workspace(ws, d, _base(cfg(), request), cfg().keep_days, cfg().max_file_mb)
 
     @server.custom_route("/w/{ws}/files/{name}", methods=["PUT"])
     async def upload(request: Request) -> Response:

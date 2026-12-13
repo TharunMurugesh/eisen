@@ -10,7 +10,7 @@ import pytest
 from mcp import Client
 from starlette.testclient import TestClient
 
-from eisen import hosted, sheet
+from eisen import hosted, pages, sheet
 from eisen.server import INSTRUCTIONS, serve_hosted, serve_local, server
 
 URL = "https://eisen.example"
@@ -138,3 +138,15 @@ def test_local_again_after_hosting(tmp_path):
     assert hosted.HOSTING is None
     assert sheet.resolve_path(str(tmp_path)) == tmp_path.resolve()
     assert server.instructions == INSTRUCTIONS
+
+
+def test_home_page_guides(hosting):
+    with TestClient(server.streamable_http_app(host="0.0.0.0")) as web:
+        text = web.get("/").text
+    assert pages.REPO in text and '<select id="pick">' in text
+    ids = [g[0] for g in pages.guides(URL)]
+    assert len(ids) == len(set(ids))
+    for i in ids:
+        assert f"<option value='{i}'>" in text and f"id='guide-{i}'" in text
+    tools = asyncio.run(server.list_tools())
+    assert {n for n, _ in pages._TOOLS} == {t.name for t in tools}
