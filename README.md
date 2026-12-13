@@ -320,9 +320,9 @@ an installation choice. Use hosted models only for drawings the customer allows 
 | 2 | `open_drawing` | Page sizes, line widths, unit and scale hints, and an overview image with a grid. |
 | 3 | `get_text`, `get_geometry`, `view_region` | Text items with ids, exact drawn lines, arcs and circles (in sheet mm), and zoomed images. |
 | 4 | | The model writes the part JSON. Each value cites a text id (`printed`), a calculation from printed values (`derived`), a stated rule (`assumed`) or a measurement (`scaled`). |
-| 5 | `check_part` | Runs every check and returns blocking problems, items to review and information. |
-| 6 | `overlay_part` | Draws the reading in red over the drawing. |
-| 7 | `export_dxf` | Writes the DXF, a copy of the part JSON and the approval report. It refuses while anything blocks. |
+| 5 | `check_part` | Runs every check and returns blocking problems, items to review and information, and a `part_ref`. |
+| 6 | `overlay_part` | Draws the reading in red over the drawing. Takes the `part_ref`, so the part is not sent again. |
+| 7 | `export_dxf` | Writes the DXF, a copy of the part JSON and the approval report from the `part_ref`, reusing its check. It refuses while anything blocks. |
 | 8 | `write_job_file` | Writes one CSV for a batch, grouped by material and thickness for nesting. |
 
 `uv run eisen schema` prints the JSON schema of the part format.

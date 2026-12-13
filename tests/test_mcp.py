@@ -82,6 +82,17 @@ def test_check_overlay_export_and_job(drawings, mp_reading, tmp_path):
         "BRK-120-70-5", "S235JR", "5", "BRK-120-70-5_S235JR_5mm.dxf")
 
 
+def test_checked_part_is_referenced_not_resent(mp_reading, tmp_path):
+    ref = json.loads(texts(call("check_part", {"part": mp_reading}))[0])["part_ref"]
+    assert len(images(call("overlay_part", {"part_ref": ref}))) == 1
+    out = json.loads(texts(call("export_dxf", {"part_ref": ref, "out_dir": str(tmp_path)}))[0])
+    assert out["exported"] and out["dxf_verified"]
+    changed = dict(mp_reading, notes=["changed"])
+    assert json.loads(texts(call("check_part", {"part": changed}))[0])["part_ref"] != ref
+    res = call("export_dxf", {"part_ref": "part:000000000000", "out_dir": str(tmp_path)})
+    assert res.is_error and "check_part" in texts(res)[0]
+
+
 def test_job_leaves_out_what_was_not_exported(mp_reading, tmp_path):
     """A job must only name DXFs that exist and passed the checks; duplicates would be cut twice."""
     out = json.loads(texts(call("export_dxf", {"part": mp_reading, "out_dir": str(tmp_path)}))[0])

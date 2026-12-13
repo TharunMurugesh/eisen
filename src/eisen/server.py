@@ -6,12 +6,14 @@ Run with `eisen-mcp` (stdio) or `eisen-mcp --http` (streamable HTTP, for clients
 from __future__ import annotations
 
 import functools
+import hashlib
 import io
 import json
 import logging
 import math
 import os
 import sys
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -49,10 +51,10 @@ For each drawing:
    Slots: if the length's extension lines touch the end-arc centres it is center_to_center; at the tips it is overall.
    Material or thickness not on the drawing: leave null and ask the user. Never default them. Quantity usually comes from the user.
 5. check_part(part): fix every "block" issue. Take DRAWN_MISMATCH and UNEXPLAINED_GEOMETRY seriously: a mismatch means a misread
-   value or a wrong placement; unexplained lines inside the part may be a missed feature.
-6. overlay_part(part): look at the red reading over the drawing.
-7. export_dxf(part): writes the DXF, the MDF JSON and a review report, then verifies the DXF. Tell the user what is left to review:
-   a person approves every part before it is cut.
+   value or a wrong placement; unexplained lines inside the part may be a missed feature. It returns a part_ref.
+6. overlay_part(part_ref=...): look at the red reading over the drawing.
+7. export_dxf(part_ref=...): writes the DXF, the MDF JSON and a review report, then verifies the DXF. Tell the user what is left
+   to review: a person approves every part before it is cut. Send the whole part again only after changing it.
 Several drawings or pages: repeat per part, then write_job_file with the exported .mdf.json files.
 Sheet coordinates: origin at the sheet's lower-left corner, y up; millimetres for PDFs, pixels for images.
 """
@@ -62,7 +64,7 @@ server = MCPServer(name="eisen", title="Eisen drawing reader", instructions=INST
 
 def _tool(**kwargs):
     """Register a tool whose expected failures reach the model. The SDK shows the model only "Error executing
-    tool" for any exception but ToolError, so a missing file, a bad region or a missing view would leave
+    tool" for any exception but ToolError, so a missing file, a bad region or an unknown part_ref would leave
     it guessing: those raise ValueError or OSError, passed on here as ToolError. The function itself stays
     callable from Python with its own exceptions."""
     def deco(fn):
@@ -75,7 +77,6 @@ def _tool(**kwargs):
         server.tool(**kwargs)(wrapped)
         return fn
     return deco
-
 
 log = logging.getLogger("eisen")
 
@@ -143,6 +144,40 @@ def _in_region(bbox, region) -> bool:
 
 def _r(v: float, nd: int = 4) -> float:
     return round(float(v), nd)
+
+
+# Parts that check_part has seen, by content, so overlay_part and export_dxf can take a short reference
+# instead of the whole part again. Content-addressed: a changed part gets a new reference.
+_CHECKED: "OrderedDict[str, tuple[Part, object]]" = OrderedDict()
+_CHECKED_MAX = 64
+
+
+def _remember(part: Part, report) -> str:
+    ref = "part:" + hashlib.sha256(part.model_dump_json().encode()).hexdigest()[:12]
+    _CHECKED[ref] = (part, report)
+    _CHECKED.move_to_end(ref)
+    while len(_CHECKED) > _CHECKED_MAX:
+        _CHECKED.popitem(last=False)
+    return ref
+
+
+def _resolve(part: Part | None, part_ref: str | None):
+    """The part to work on, and its check report if it is the one check_part saw (None otherwise)."""
+    if (part is None) == (part_ref is None):
+        raise ValueError("Give either part or part_ref (the reference check_part returned), not both")
+    if part_ref is not None:
+        if part_ref not in _CHECKED:
+            raise ValueError(f"Unknown part_ref '{part_ref}': run check_part on the part again (references last for this "
+                             f"server session, {_CHECKED_MAX} parts at most)")
+        return _CHECKED[part_ref]
+    return part, None
+
+
+def _drawing_changed(drawn: dict) -> bool:
+    try:
+        return load_sheet(drawn["file"]).sha256 != drawn["sha256"]
+    except (OSError, ValueError):
+        return True
 
 
 def _source_sheet(part: Part):
@@ -301,15 +336,18 @@ def get_geometry(path: str, page: int = 1, x0: float | None = None, y0: float | 
 def check_part(part: Part) -> str:
     """Check a reading: geometry (closed, inside, no overlaps, thin webs), every value's evidence against the printed text,
     mass against the printed mass, and the part against the drawn geometry (or ink, for images). Severity: block stops export,
-    review goes to the person approving, info is context."""
+    review goes to the person approving, info is context. Returns part_ref: pass it to overlay_part and export_dxf instead
+    of sending the part again."""
     report = run_checks(part)
-    d = report.as_dict(group_over=3)
+    d = {"part_ref": _remember(part, report), **report.as_dict(group_over=3)}
     return json.dumps(d, indent=1, ensure_ascii=False)
 
 
 @_tool(structured_output=False)
-def overlay_part(part: Part, max_px: int = 1600) -> list:
-    """Draw the reading (red) over the drawing at source.view, with feature ids, to confirm it visually. Green cross: part origin."""
+def overlay_part(part: Part | None = None, part_ref: str | None = None, max_px: int = 1600) -> list:
+    """Draw the reading (red) over the drawing at source.view, with feature ids, to confirm it visually. Green cross: part origin.
+    Give the part, or the part_ref check_part returned for it."""
+    part, _ = _resolve(part, part_ref)
     sheet = _source_sheet(part)
     if not part.source.view:
         raise ValueError("part.source.view is missing: give origin and scale so the part can be placed on the drawing")
@@ -351,13 +389,16 @@ def _default_out_dir(part: Part) -> Path:
 
 
 @_tool(structured_output=False)
-def export_dxf(part: Part, out_dir: str | None = None, profile: str = "default") -> str:
-    """Check the part, then write the nesting DXF (AutoCAD 2000 ASCII unless the profile says otherwise), the part as
-    .mdf.json and a review report (.report.md), and verify the DXF by reading it back. Refuses while any issue blocks.
-    Profiles: default, r12, circles-as-polylines."""
+def export_dxf(part: Part | None = None, part_ref: str | None = None, out_dir: str | None = None, profile: str = "default") -> str:
+    """Write the nesting DXF (AutoCAD 2000 ASCII unless the profile says otherwise), the part as .mdf.json and a review report
+    (.report.md), and verify the DXF by reading it back. Refuses while any issue blocks. Give the part_ref check_part returned
+    (its check is reused) or the part (checked here). Profiles: default, r12, circles-as-polylines."""
     if profile not in PROFILES:
         raise ValueError(f"Unknown profile '{profile}'. Choose one of: {', '.join(PROFILES)}")
-    report = run_checks(part)
+    part, report = _resolve(part, part_ref)
+    drawn = report.summary.get("drawing") if report is not None else None
+    if report is None or (drawn and _drawing_changed(drawn)):
+        report = run_checks(part)
     d = report.as_dict(group_over=3)
     if not report.ok_to_export:
         return json.dumps({"exported": False, "reason": "blocking issues", "blocking": [i for i in d["issues"] if i["severity"] == "block"]},
