@@ -319,6 +319,7 @@ an installation choice. Use hosted models only for drawings the customer allows 
 | 1 | `list_drawings` | Lists the drawings in a folder, for a batch. |
 | 2 | `open_drawing` | Page sizes, line widths, unit and scale hints, and an overview image with a grid. |
 | 3 | `get_text`, `get_geometry`, `view_region` | Text items with ids, exact drawn lines, arcs and circles (in sheet mm), and zoomed images. |
+| 3a | `place_view` | Finds where the flat view is on the sheet (origin, scale, rotation) from the outline's printed size and a rough region. |
 | 4 | | The model writes the part JSON. Each value cites a text id (`printed`), a calculation from printed values (`derived`), a stated rule (`assumed`) or a measurement (`scaled`). |
 | 5 | `check_part` | Runs every check and returns blocking problems, items to review and information, and a `part_ref`. |
 | 6 | `overlay_part` | Draws the reading in red over the drawing. Takes the `part_ref`, so the part is not sent again. |

@@ -29,7 +29,8 @@ from .geometry import part_contours, to_sheet_fn
 from .report import part_report_md, write_job_csv
 from .schema import Part, PartInfo
 from .sheet import DRAWING_EXTENSIONS, Arc, Line, Render, load_sheet, render, sheet_format, width_histogram
-from .units import scale_hints, unit_hints
+from .placement import find_view, scale_ratio_text
+from .units import mm_per_unit, scale_hints, unit_hints
 from .validate import check_part as run_checks
 from .validate import contours_for_export
 
@@ -44,6 +45,7 @@ For each drawing:
 3. Find the flat view. get_geometry(region) lists drawn lines and circles in sheet coordinates; the thickest solid lines are the outline.
    Set source.view.origin to the sheet position of the outline's lower-left corner, and source.view.scale to sheet units per part unit
    (PDF in mm: 1 at 1:1, 0.5 at 1:2; an inch part at 1:1 is 25.4; images: pixels per part unit, measured from a known dimension).
+   On a PDF, place_view(path, width, height, region) finds both from the outline's printed size; check_part refines them.
 4. Write the part. Origin at the outline's lower-left corner, x right, y up. Features: circle (x, y, d), slot (x, y, length, width,
    length_type, angle), rect (centre x, y, width, height, corner_radius, angle), profile (lines and arcs), and pattern: equal copies
    of a circle, slot or rect at a constant pitch (feature = the first copy, count, dx, dy; count2, dx2, dy2 for a grid), so a row of
@@ -334,6 +336,29 @@ def get_geometry(path: str, page: int = 1, x0: float | None = None, y0: float | 
     if len(rows) > limit:
         out.append(json.dumps({"truncated": len(rows) - limit, "hint": "narrow the region, or use solid_only / min_width"}))
     return "\n".join(out)
+
+
+@_tool(structured_output=False)
+def place_view(path: str, width: float, height: float, x0: float, y0: float, x1: float, y1: float, page: int = 1,
+               units: str = "mm") -> str:
+    """Find where a flat view sits on a vector drawing, for source.view. Give the outline's bounding box as printed
+    (width × height, in the part's units) and a region of the sheet around the view (sheet coordinates). Returns the
+    best placements: origin, scale, rotation (0 or 90; check 180 and 270 on the overlay), with how much of each box edge
+    is drawn. check_part then fits the placement exactly to the drawn outline."""
+    sheet = load_sheet(path)
+    pg = sheet.page(page)
+    if sheet.kind == "image" or not pg.has_vectors:
+        raise ValueError("No vector geometry here (an image or a scan): measure the placement with view_region")
+    if units not in ("mm", "in"):
+        raise ValueError("units is mm or in")
+    found = find_view(pg, _region(x0, y0, x1, y1), width, height)
+    if not found:
+        return json.dumps({"found": 0, "hint": "No drawn box with these proportions in the region. Check width and height "
+                           "(the outline's bounding box, not a hole pattern), widen the region, or measure with get_geometry."})
+    k = mm_per_unit(units)
+    for c in found:
+        c["drawing_scale"] = scale_ratio_text(c["scale"], k)
+    return json.dumps({"found": len(found), "best": found[0], "others": found[1:]}, indent=1)
 
 
 @_tool(structured_output=False)

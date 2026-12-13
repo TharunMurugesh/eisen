@@ -11,7 +11,7 @@ from mcp import Client, StdioServerParameters
 from eisen.server import server
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = {"list_drawings", "open_drawing", "view_region", "get_text", "get_geometry", "check_part", "overlay_part",
+TOOLS = {"list_drawings", "open_drawing", "view_region", "get_text", "get_geometry", "place_view", "check_part", "overlay_part",
          "export_dxf", "write_job_file"}
 
 
@@ -109,6 +109,16 @@ def test_one_shape_exported_as_several_items(mp_reading, tmp_path):
     assert job["rows"] == 2 and len(job["groups_by_material_and_thickness"]) == 2
     res = call("export_dxf", {"part_ref": ref, "items": [{"id": "X"}, {"id": "X"}], "out_dir": str(tmp_path)})
     assert res.is_error and "same file" in texts(res)[0]
+
+
+@pytest.mark.parametrize("name", ["mounting_plate", "half"])
+def test_view_is_placed_from_the_outline_size(drawings, name):
+    path, meta = drawings[name]
+    out = json.loads(texts(call("place_view", {"path": str(path), "width": 120, "height": 70,
+                                               "x0": 20, "y0": 40, "x1": 200, "y1": 170}))[0])
+    best = out["best"]
+    assert best["origin"] == pytest.approx(meta["view"]["origin"], abs=0.01)
+    assert best["scale"] == pytest.approx(meta["view"]["scale"], rel=1e-4) and best["rotation"] == 0
 
 
 def test_job_leaves_out_what_was_not_exported(mp_reading, tmp_path):

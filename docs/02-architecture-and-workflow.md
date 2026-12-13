@@ -197,6 +197,7 @@ flowchart LR
 | `view_region` | Path, page, region | Zoomed image with a grid in sheet coordinates | None |
 | `get_text` | Path, page, region, filter | Text items with ids (`p1:T12`), position, angle, height | None |
 | `get_geometry` | Path, page, region, filters | Lines, arcs, circles with ids, width and dash flag, thickest first | None |
+| `place_view` | Path, page, outline width and height, region | Candidate placements (origin, scale, rotation 0 or 90) of the drawn bounding box, with how much of each edge is drawn | None |
 | `check_part` | MDF part | Issues by severity, check statistics, a `part_ref` | Remembers the part and its check for the session |
 | `overlay_part` | MDF part or `part_ref` | The reading drawn in red over the drawing | None |
 | `export_dxf` | MDF part or `part_ref`, folder, profile, optional `items` (one part block per item that shares the shape) | Paths, DXF verification, items to review (per item) | Writes DXF, MDF JSON, report, export record; refuses while anything blocks |

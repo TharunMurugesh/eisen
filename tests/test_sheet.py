@@ -140,3 +140,17 @@ def test_text_drawn_as_strokes_is_recognised():
     assert pg.stroked_text
     assert len(pg.text_strokes) == 240
     assert "p1:L245" not in pg.text_strokes  # a short edge joined to the outline is geometry
+
+
+def test_view_turned_a_quarter_is_placed():
+    import numpy as np
+    from eisen.geometry import to_sheet_fn
+    from eisen.placement import find_view
+    from eisen.schema import View
+    # a 120 × 70 part drawn at 1:10 with its x axis running up the sheet: a 7 × 12 box
+    x0, y0, x1, y1 = 50.0, 40.0, 57.0, 52.0
+    pg = _seg_page([(x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)])
+    best = find_view(pg, (30, 30, 80, 70), 120, 70)[0]
+    assert best["rotation"] == 90 and best["scale"] == pytest.approx(0.1)
+    corners = to_sheet_fn(View(**{k: best[k] for k in ("origin", "scale", "rotation")}))(np.array([[0, 0], [120, 70]]))
+    assert sorted(corners[:, 0]) == pytest.approx([x0, x1]) and sorted(corners[:, 1]) == pytest.approx([y0, y1])
