@@ -1,5 +1,5 @@
-# Test every push and pull request. Render deploys master once this passes (see the README).
-name: Test
+# Test every push and pull request; on master, once the tests pass, start a Render deploy (see the README).
+name: Test and deploy
 
 on:
   push:
@@ -19,3 +19,16 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --frozen
       - run: uv run pytest -q
+
+  deploy:
+    # Render's deploy hook, called once the tests pass on master. Set it once as the repository secret
+    # RENDER_DEPLOY_HOOK (Render: the service's Settings → Deploy Hook), and turn Render's own Auto-Deploy off.
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then echo "RENDER_DEPLOY_HOOK is not set: nothing deployed"; exit 0; fi
+          curl -fsS -X POST "$HOOK" -o /dev/null && echo "Render deploy started"

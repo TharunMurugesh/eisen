@@ -318,14 +318,18 @@ redeploys on every push. Set it up once, in the Render dashboard:
 
 1. New → Web Service, connect GitHub and pick this repository.
 2. Language **Docker**, branch `master`, instance type **Free**.
-3. Under Advanced, set the health check path to `/health` and Auto-Deploy to **After CI Checks Pass**,
-   so a push goes live only when the [tests](.github/workflows/test.yml) pass. No environment variables
-   are needed.
-4. In Claude, Settings → Connectors → Add custom connector, with `https://<service>.onrender.com/mcp`
+3. Under Advanced, set the health check path to `/health` and Auto-Deploy to **Off**. No environment
+   variables are needed.
+4. Copy the service's **Deploy Hook** (Settings → Deploy) into the GitHub repository as the Actions
+   secret `RENDER_DEPLOY_HOOK`. The [workflow](.github/workflows/test.yml) calls it after the tests pass
+   on `master`, so only tested code goes live. (Render's own "After CI Checks Pass" didn't trigger
+   here; the hook doesn't depend on Render seeing the checks.)
+5. In Claude, Settings → Connectors → Add custom connector, with `https://<service>.onrender.com/mcp`
    (the address is shown on the service's page). A connector added on claude.ai also shows up in the
    desktop app and the phone app.
 
-Connected apps see new tools and instructions in their next conversation.
+A push is live about 10 minutes later (tests, then Render's build). Connected apps see new tools and
+instructions in their next conversation.
 
 The free instance has 512 MB of memory and 0.1 CPU, so large sheets take a while. It sleeps after
 15 minutes without traffic and the next request wakes it, which takes about a minute. **Its disk is
