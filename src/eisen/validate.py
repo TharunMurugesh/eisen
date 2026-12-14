@@ -339,9 +339,11 @@ def check_part(part: Part, sheet: Sheet | None = None, tol_mm: float = 0.05) -> 
         issues.append(Issue("block", "DUPLICATE_ID", "'outline' is reserved; rename that cutout.", ["outline"]))
     info = part.part
     if not info.material:
-        issues.append(Issue("block", "MATERIAL_MISSING", "Material is missing. Read it from the drawing or ask; never assume it.", []))
+        issues.append(Issue("review", "MATERIAL_MISSING", "Material is not given, so the DXF and the job file carry none: the nest "
+                            "needs it before cutting. Nothing was assumed.", []))
     if not info.thickness:
-        issues.append(Issue("block", "THICKNESS_MISSING", "Thickness is missing. Read it from the drawing or ask; never assume it.", []))
+        issues.append(Issue("review", "THICKNESS_MISSING", "Thickness is not given, so the DXF and the job file carry none: the nest "
+                            "needs it before cutting. Nothing was assumed, and the mass was not checked.", []))
     if not info.quantity:
         issues.append(Issue("review", "QUANTITY_MISSING", "Quantity is missing; it usually comes from the order.", []))
     if not info.id:

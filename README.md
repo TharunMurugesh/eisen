@@ -405,7 +405,7 @@ For each part, in `eisen_out/` beside the drawing (or `$EISEN_OUT_DIR`):
 
 | File | Contents |
 |---|---|
-| `<id>_<material>_<thickness><unit>.dxf` | AutoCAD 2000 ASCII DXF, in mm or inches. Outer contour on `CUT_OUTER` (counter-clockwise), cutouts on `CUT_INNER` (clockwise), as closed polylines with true arcs and circles. |
+| `<id>_<material>_<thickness><unit>.dxf` (material and thickness left out when not given) | AutoCAD 2000 ASCII DXF, in mm or inches. Outer contour on `CUT_OUTER` (counter-clockwise), cutouts on `CUT_INNER` (clockwise), as closed polylines with true arcs and circles. |
 | `….mdf.json` | The part description that was exported. |
 | `….report.md` | The approval report: values and their sources, items to review, check results. |
 | `….export.json` | The check results, for the job file. |

@@ -150,3 +150,19 @@ def test_home_page_guides(hosting):
         assert f"<option value='{i}'>" in text and f"id='guide-{i}'" in text
     tools = asyncio.run(server.list_tools())
     assert {n for n, _ in pages._TOOLS} == {t.name for t in tools}
+
+
+def test_export_without_drawing_or_material(hosting):
+    """Read from a picture in the chat: no drawing on the server, no material or thickness. It still exports."""
+    pr = lambda t: {"source": "printed", "text": t}
+    part = {"format": "MDF", "version": "0.1", "units": "mm",
+            "part": {"id": "FL-1", "evidence": {"id": pr("FL-1")}},
+            "outline": {"type": "rect", "width": 200, "height": 100, "evidence": {"width": pr("200"), "height": pr("100")}},
+            "cutouts": [{"id": "H1", "type": "circle", "x": 20, "y": 20, "d": 10,
+                         "evidence": {"x": pr("20"), "y": pr("20"), "d": pr("Ø10")}}]}
+    out = json.loads(text(call("export_dxf", {"part": part})))
+    assert out["exported"] and out["dxf_verified"], out
+    assert any(m.startswith("MATERIAL_MISSING") for m in out["to_review"])
+    ws, folder, name = out["dxf"].split("/")
+    assert folder == "eisen_out" and name == "FL-1.dxf"
+    assert hosting.workspace(ws) is not None and out["downloads"]["dxf"] == f"{URL}/files/{out['dxf']}"

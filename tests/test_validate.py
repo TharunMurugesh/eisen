@@ -99,7 +99,8 @@ def test_material_and_thickness_never_default(mp_reading):
         d["part"]["evidence"].pop("material")
         d["part"]["evidence"].pop("thickness")
     r = mutate(mp_reading, f)
-    assert {"MATERIAL_MISSING", "THICKNESS_MISSING"} <= set(codes(r, "block"))
+    assert {"MATERIAL_MISSING", "THICKNESS_MISSING"} <= set(codes(r, "review"))
+    assert r.ok_to_export
 
 
 def test_mass_mismatch(mp_reading):

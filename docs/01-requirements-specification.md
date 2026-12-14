@@ -43,7 +43,7 @@ Requirements are numbered (FR = functional, NFR = non-functional, C = constraint
 | FR-1 | Accept vector PDF and raster images (PNG, JPEG, TIFF, BMP, WebP). DXF input in v2. | Built (PDF, images) |
 | FR-2 | Treat each page of a PDF as one part. List the drawings in a folder for batch work. Report a page with no vector content as an image (no text layer, no geometry), not as an error. | Built |
 | FR-3 | Extract every line, arc, circle and text item with its position, line weight and dash pattern. Fit Bézier curves to exact arcs where they are arcs. | Built |
-| FR-4 | The reader reads the title block: part id, revision, material, thickness, units, scale, mass. A missing thickness or material blocks export; it is never defaulted. Quantity normally comes from the order. | Built |
+| FR-4 | The reader reads the title block: part id, revision, material, thickness, units, scale, mass. A missing thickness or material is never defaulted: the part exports without it and the report flags it for review. Quantity normally comes from the order. | Built |
 
 ### Reading and checking
 

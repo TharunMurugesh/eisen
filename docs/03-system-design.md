@@ -113,7 +113,7 @@ The model performs what 0.2 assigned to the primitive classifier and dimension l
 1. Open the drawing; read the title block and notes (part id, revision, material, thickness, units, scale, mass) with `get_text` and `view_region`.
 2. Find the flat view. List the drawn geometry with `get_geometry`; the thickest solid lines are the outline. Set the view's origin (the outline's lower-left corner on the sheet) and scale (sheet units per part unit: 1 at 1:1 in mm, 0.5 at 1:2, 25.4 for an inch part at 1:1, pixels per unit on images).
 3. Write the part: outline and features, each value with evidence. For slots, decide whether the printed length is centre-to-centre or overall from where its extension lines end.
-4. Leave material and thickness empty if the drawing does not print them, and ask the user. Never default them.
+4. Leave material and thickness empty if the drawing does not print them, and export anyway; the report flags them. Never default them.
 5. Check, look at the overlay, fix, export.
 
 Reading quality depends on the model. Strong hosted models read complete drawings reliably. Small local models misread more often and need vision for images and scans. The checks catch wrong values in both cases; a missed feature is caught by `UNEXPLAINED_GEOMETRY` on vector PDFs and by callout counts.

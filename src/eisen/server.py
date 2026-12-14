@@ -54,8 +54,9 @@ For each drawing:
    printed (text_id from get_text, or text when there is no text layer), derived (calc from printed numbers, e.g. "70 - 15"),
    assumed (rule, e.g. symmetric about a drawn centre line, plus calc; always reviewed), scaled (measured; needs a person's approval).
    Slots: if the length's extension lines touch the end-arc centres it is center_to_center; at the tips it is overall.
-   Material or thickness not on the drawing: leave null and ask the user. Never default them. Quantity usually comes from the user.
-5. check_part(part): fix every "block" issue. Take DRAWN_MISMATCH and UNEXPLAINED_GEOMETRY seriously: a mismatch means a misread
+   Material, thickness or quantity not on the drawing: leave them null and go on to export. Never guess or default them, and
+   don't stop to ask: say at the end that the user can add them for the nest.
+5. check_part(part): fix every "block" issue (a missing material, thickness or quantity is only "review"). Take DRAWN_MISMATCH and UNEXPLAINED_GEOMETRY seriously: a mismatch means a misread
    value or a wrong placement; unexplained lines inside the part may be a missed feature. It returns a part_ref.
 6. overlay_part(part_ref=...): look at the red reading over the drawing.
 7. export_dxf(part_ref=...): writes the DXF, the MDF JSON and a review report, then verifies the DXF. Tell the user what is left
@@ -415,8 +416,8 @@ def _default_out_dir(part: Part) -> Path:
         return Path(env).expanduser().resolve()
     if part.source and part.source.file:
         return resolve_path(part.source.file).parent / "eisen_out"
-    if hosted.HOSTING is not None:
-        raise ValueError("Give part.source.file (the drawing in its workspace) or out_dir ('<workspace>/<folder>')")
+    if hosted.HOSTING is not None:        # read from a drawing the server never saw: the files go to a new workspace
+        return hosted.HOSTING.data / hosted.HOSTING.new_workspace() / "eisen_out"
     return Path.cwd() / "eisen_out"
 
 
@@ -508,7 +509,7 @@ def read_drawing(path: str) -> str:
     return (f"Read the drawing at {path} with the eisen tools and produce a verified part and DXF. "
             "Follow the eisen workflow: open_drawing, read the title block and dimensions (get_text, view_region), place the view "
             "(get_geometry), write the part with evidence for every value, check_part until nothing blocks, overlay_part to confirm, "
-            "then export_dxf. Ask me for anything the drawing does not say (material, thickness, quantity). "
+            "then export_dxf. If the drawing does not give material, thickness or quantity, leave them empty and tell me at the end. "
             "Finish with what a person still needs to review.")
 
 

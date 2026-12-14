@@ -54,10 +54,8 @@ def safe_filename(text: str) -> str:
 
 def dxf_filename(part: Part, fallback: str = "part") -> str:
     p = part.part
-    pid = p.id or fallback
-    mat = p.material or "material"
-    t = f"{p.thickness:g}{part.units}" if p.thickness else "t"
-    return f"{safe_filename(pid)}_{safe_filename(mat)}_{safe_filename(t)}.dxf"
+    words = [p.id or fallback, p.material, f"{p.thickness:g}{part.units}" if p.thickness else None]
+    return "_".join(safe_filename(w) for w in words if w) + ".dxf"
 
 
 def _circle_as_verts(c: Contour):
