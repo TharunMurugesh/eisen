@@ -1,7 +1,8 @@
 """The public server's web pages: the home page (what Eisen is and how to connect to it) and a workspace.
 
-Self-contained HTML: no external fonts, scripts or styles. Without JavaScript every connection guide is shown;
-with it, the dropdown shows one at a time.
+Plain HTML and CSS in the style of the author's portfolio; the only outside request is for two Google fonts
+(DM Sans, Manrope), with system fonts as the fallback. Without JavaScript every connection guide is shown; with it,
+the dropdown shows one at a time.
 """
 
 from __future__ import annotations
@@ -17,44 +18,67 @@ from .sheet import DRAWING_EXTENSIONS
 REPO = "https://github.com/TharunMurugesh/eisen"
 OUT_FOLDER = "eisen_out"
 
+FONTS = ("https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700"
+         "&family=Manrope:wght@600;700&display=swap")
+
 STYLE = """
-:root{--bg:#f7f8fa;--card:#fff;--ink:#1b1f24;--muted:#5c6670;--line:#dde1e6;--accent:#1765c1;--accent-ink:#fff;--code:#f0f2f5;--warn:#fff6e0;--danger:#c92a2a}
-@media (prefers-color-scheme:dark){:root{--bg:#101317;--card:#171b21;--ink:#e6e9ed;--muted:#9aa4af;--line:#2a3038;--accent:#5aa2f0;--accent-ink:#08121f;--code:#1f252d;--warn:#2c2616;--danger:#ff8787}}
+:root{--bg:#fff;--card:#fff;--ink:#111;--soft:#414141;--muted:#6b6b6b;--line:rgba(17,17,17,.12);--navy:#1e3a56;--dot:#ffa500;
+--btn:#111;--btn-ink:#fff;--code:#f3f3ef;--glow:rgba(255,196,110,.22);--shadow:0 10px 30px rgba(45,43,40,.08);--danger:#b42318}
+@media (prefers-color-scheme:dark){:root{--bg:#0f0f0f;--card:#171717;--ink:#f1f1f1;--soft:#cfcfcf;--muted:#9a9a9a;--line:rgba(255,255,255,.12);
+--navy:#9cc0e6;--btn:#f1f1f1;--btn-ink:#111;--code:#1f1f1f;--glow:rgba(255,165,0,.08);--shadow:0 10px 30px rgba(0,0,0,.4);--danger:#ff8a80}}
 *{box-sizing:border-box}
-body{font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:var(--bg);color:var(--ink)}
-a{color:var(--accent)}
-.wrap{max-width:60rem;margin:0 auto;padding:0 1.25rem}
-header{border-bottom:1px solid var(--line);background:var(--card)}
-header .wrap{display:flex;gap:1.25rem;align-items:center;flex-wrap:wrap;padding-top:.7rem;padding-bottom:.7rem}
-.brand{font-weight:700;font-size:1.15rem;color:var(--ink);text-decoration:none;margin-right:auto}
-header nav{display:flex;gap:.9rem;flex-wrap:wrap;font-size:.95rem}header nav a{text-decoration:none}
-.hero{display:grid;grid-template-columns:1.2fr .8fr;gap:2rem;align-items:center;padding-top:3rem}
-.hero svg{width:100%;height:auto;color:var(--accent)}
-@media (max-width:44rem){.hero{grid-template-columns:1fr;padding-top:1.5rem}.hero svg{max-width:20rem}}
-h1{font-size:2rem;line-height:1.2;margin:0 0 .8rem}h2{font-size:1.35rem;margin:3rem 0 1rem}h3{font-size:1.05rem;margin:0 0 .5rem}
-.lead{font-size:1.1rem;color:var(--muted);margin-top:0}
-.actions{display:flex;gap:.7rem;flex-wrap:wrap}.actions form{margin:0}
+html{scroll-behavior:smooth;scroll-padding-top:6rem}
+body{font:16px/1.7 "DM Sans",system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;color:var(--ink);
+background:radial-gradient(60rem 30rem at 100% 0,var(--glow),transparent 70%),var(--bg) no-repeat}
+a{color:inherit;text-underline-offset:3px}
+.wrap{max-width:62rem;margin:0 auto;padding:0 1.25rem}
+header{position:sticky;top:0;z-index:5;padding:.9rem 0}
+header .wrap>div{display:flex;align-items:center;gap:1.5rem;background:color-mix(in srgb,var(--card) 82%,transparent);
+backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:16px;padding:.65rem 1rem;box-shadow:var(--shadow)}
+.brand{font:700 1.2rem/1 Manrope,sans-serif;letter-spacing:-.04em;text-decoration:none;margin-right:auto}
+.brand i,.dot{color:var(--dot);font-style:normal}
+header nav{display:flex;gap:1.3rem;font-size:.9rem;font-weight:500}header nav a{text-decoration:none;color:var(--soft)}header nav a:hover{color:var(--ink)}
+.gh{border:1px solid var(--line);border-radius:10px;padding:.35rem .8rem;font-size:.85rem;font-weight:500;text-decoration:none}
+@media (max-width:44rem){header nav{display:none}}
+h1,h2,h3{font-family:Manrope,sans-serif;font-weight:600;color:var(--ink)}
+h1{font-size:clamp(2.6rem,7vw,4.6rem);line-height:1;letter-spacing:-.065em;margin:1rem 0 1.4rem}
+h2{font-size:clamp(1.7rem,3.6vw,2.3rem);line-height:1.1;letter-spacing:-.045em;margin:.4rem 0 1.2rem}
+h3{font-size:1.05rem;letter-spacing:-.02em;margin:0 0 .5rem}
+em.serif{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:400;color:var(--navy);letter-spacing:-.03em}
+.eyebrow{font-size:.72rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--soft);display:flex;align-items:center;gap:.55rem}
+.eyebrow:before{content:"";width:.45rem;height:.45rem;border-radius:50%;background:var(--dot);box-shadow:0 0 0 3px color-mix(in srgb,var(--dot) 25%,transparent)}
+.hero{padding:3.5rem 0 3rem}
+.lead{font-size:1.15rem;color:var(--soft);max-width:36rem;margin:0 0 1.8rem}
+p,li{color:var(--soft)}b,strong{color:var(--ink)}
+section{border-top:1px solid var(--line);padding:3.2rem 0 1.2rem}
+section>p,section>ul,section>ol{max-width:44rem}
+.actions{display:flex;gap:1.4rem;align-items:center;flex-wrap:wrap}.actions form{margin:0}
+.btn,button{font:500 .92rem/1 "DM Sans",system-ui,sans-serif;padding:.85rem 1.2rem;border-radius:12px;border:1px solid var(--btn);
+background:var(--btn);color:var(--btn-ink);cursor:pointer;text-decoration:none;display:inline-block}
+.btn.plain,button.plain{background:transparent;color:var(--ink);border-color:var(--line)}
+.link{font-weight:500;text-decoration:none}.link:hover{text-decoration:underline}
+button.danger{background:transparent;color:var(--danger);border-color:var(--danger)}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1rem}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1.1rem 1.25rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:1.3rem 1.5rem;box-shadow:var(--shadow)}
 .card p{margin:.3rem 0}
-.note{background:var(--warn);border:1px solid var(--line);border-radius:10px;padding:.8rem 1.1rem;margin:1rem 0}
-code,pre,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.88em;background:var(--code);border-radius:5px}
-code{padding:.1rem .3rem;overflow-wrap:anywhere}
-pre{padding:.8rem 1rem;margin:.6rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
-.copyable{position:relative}.copyable pre{padding-right:4.5rem}
-.copy{position:absolute;top:.4rem;right:.4rem;font-size:.8rem;padding:.15rem .6rem}
-button,.btn{font:inherit;padding:.5rem 1rem;border-radius:7px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;text-decoration:none;display:inline-block}
-button.plain,.btn.plain{background:var(--card);color:var(--accent)}button.danger{background:var(--card);color:var(--danger);border-color:var(--danger)}
-select{font:inherit;width:100%;max-width:28rem;padding:.55rem .7rem;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
-label{display:block;font-weight:600;margin-bottom:.35rem}
-.guide{margin-top:1rem}.guide ol{padding-left:1.25rem;margin:.4rem 0}.guide li{margin:.3rem 0}
-table{width:100%;border-collapse:collapse;font-size:.95rem}td{padding:.45rem .5rem;border-bottom:1px solid var(--line);vertical-align:top}td:first-child{white-space:nowrap}
-summary{cursor:pointer;font-weight:600}
-.drop{border:2px dashed var(--line);background:var(--card);border-radius:10px;padding:1.5rem;text-align:center;margin:1rem 0}
-.drop.on{border-color:var(--accent)}
-ul{padding-left:1.2rem}li{margin:.25rem 0}.muted{color:var(--muted);font-size:.9rem}
-textarea{width:100%;font:inherit;font-size:.9rem;padding:.6rem;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
-footer{border-top:1px solid var(--line);margin-top:3.5rem;padding:1.5rem 0 2.5rem;color:var(--muted);font-size:.9rem}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85em;background:var(--code);border-radius:8px;color:var(--ink)}
+code{padding:.12rem .35rem;overflow-wrap:anywhere}
+pre{padding:.85rem 1rem;margin:.6rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.copyable{position:relative}.copyable pre{padding-right:4.8rem}
+.copy{position:absolute;top:.45rem;right:.45rem;font-size:.78rem;padding:.35rem .7rem;border-radius:8px}
+select{font:inherit;width:100%;max-width:28rem;padding:.7rem .9rem;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+label{display:block;font-weight:500;color:var(--ink);margin-bottom:.45rem}
+.guide{margin-top:1rem}.guide ol{padding-left:1.25rem;margin:.4rem 0}.guide li{margin:.35rem 0}
+.rows{list-style:none;padding:0;margin:0;max-width:none}
+.rows li{display:grid;grid-template-columns:12rem 1fr;gap:1.5rem;padding:1.1rem 0;border-bottom:1px solid var(--line)}
+.rows li:first-child{border-top:1px solid var(--line)}.rows b{font-family:Manrope,sans-serif;font-weight:600;letter-spacing:-.02em}
+@media (max-width:40rem){.rows li{grid-template-columns:1fr;gap:.2rem}}
+.drop{border:1.5px dashed var(--line);background:var(--card);border-radius:20px;padding:1.6rem;text-align:center;margin:1rem 0}
+.drop.on{border-color:var(--navy)}
+ul{padding-left:1.2rem}li{margin:.3rem 0}.muted{color:var(--muted);font-size:.9rem}
+textarea{width:100%;font:inherit;padding:.6rem;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+footer{border-top:1px solid var(--line);margin-top:3rem;padding:1.6rem 0 2.6rem;font-size:.88rem;color:var(--muted)}
+footer .wrap{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}footer a{color:var(--soft)}
 """
 
 _COPY_JS = """
@@ -66,13 +90,17 @@ for (const b of document.querySelectorAll('.copy')) b.onclick = () => {
 
 def page(title: str, body: str, script: str = "") -> HTMLResponse:
     doc = (f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-           f"<meta name='robots' content='noindex'><title>{html.escape(title)}</title><style>{STYLE}</style></head><body>"
-           f"<header><div class='wrap'><a class='brand' href='/'>Eisen</a><nav><a href='/#what'>What it is</a><a href='/#why'>Why</a><a href='/#setup'>Set up</a>"
-           f"<a href='/#plans'>Plans</a><a href='{REPO}'>GitHub</a></nav></div></header>"
+           f"<meta name='robots' content='noindex'><title>{html.escape(title)}</title>"
+           f"<link rel='preconnect' href='https://fonts.gstatic.com' crossorigin><link rel='stylesheet' href='{FONTS}'>"
+           f"<style>{STYLE}</style></head><body>"
+           f"<header><div class='wrap'><div><a class='brand' href='/'>eisen<i>.</i></a>"
+           f"<nav><a href='/#what'>What it is</a><a href='/#why'>Why</a><a href='/#setup'>Set up</a><a href='/#plans'>Plans</a></nav>"
+           f"<a class='gh' href='{REPO}'>GitHub ↗</a></div></div></header>"
            f"<main class='wrap'>{body}</main>"
-           f"<footer><div class='wrap'>Eisen is open source under the <a href='{REPO}/blob/master/LICENSE'>Apache-2.0 licence</a>. "
-           f"<a href='{REPO}'>Source code</a> · <a href='{REPO}#readme'>README</a> · <a href='{REPO}/tree/master/docs'>Design documents</a> · "
-           f"<a href='{REPO}/issues'>Report a problem</a></div></footer>"
+           f"<footer><div class='wrap'><span><span class='brand'>eisen<i>.</i></span> &nbsp;Open source, "
+           f"<a href='{REPO}/blob/master/LICENSE'>Apache-2.0</a>.</span>"
+           f"<span><a href='{REPO}'>Source</a> · <a href='{REPO}#readme'>README</a> · <a href='{REPO}/tree/master/docs'>Design docs</a> · "
+           f"<a href='{REPO}/issues'>Report a problem</a></span></div></footer>"
            f"<script>{_COPY_JS}{script}</script></body></html>")
     return HTMLResponse(doc, headers={"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
 
@@ -182,12 +210,19 @@ def home(base: str, keep_days: float) -> HTMLResponse:
         inner = "".join(f"<option value='{i}'>{html.escape(n)}</option>" for i, gr, n, _ in all_guides if gr == group)
         options += f"<optgroup label='{html.escape(group)}'>{inner}</optgroup>"
     panels = "".join(f"<div class='guide card' id='guide-{i}'><h3>{html.escape(n)}</h3>{body}</div>" for i, _, n, body in all_guides)
-    plans = "".join(f"<li><b>{html.escape(t)}.</b> {html.escape(d)}</li>" for t, d in _PLANS)
+    plans = "".join(f"<li><b>{html.escape(t)}</b><span>{html.escape(d)}</span></li>" for t, d in _PLANS)
     return page("Eisen: sheet metal drawings to DXF", f"""
-<h1 style="margin-top:2.5rem">Eisen</h1>
-<p class="lead">Reads sheet metal drawings and writes DXF files ready for nesting.</p>
+<div class="hero">
+<p class="eyebrow">Open source · MCP server · Apache-2.0</p>
+<h1>Sheet metal drawings,<br><em class="serif">ready to nest.</em></h1>
+<p class="lead">Eisen lets an AI model read a sheet metal drawing and turn it into a verified DXF, checking every
+value against the drawing before anything is written.</p>
+<div class="actions"><a class="btn" href="#setup">Set it up ↓</a><a class="link" href="{REPO}">Source on GitHub ↗</a></div>
+</div>
 
-<h2 id="what">What it is</h2>
+<section id="what">
+<p class="eyebrow">01 · What it is</p>
+<h2>A reader you can check.</h2>
 <p>Eisen is an <a href="https://modelcontextprotocol.io">MCP</a> server: a set of tools an AI model uses to read a
 sheet metal drawing (a PDF, or an image such as a scan or screenshot) and turn its flat part into a DXF file that
 AutoCAD and nesting software import directly.</p>
@@ -203,18 +238,24 @@ the printed text and the drawn lines. Anything that doesn't match blocks the exp
 </ul>
 <p>It handles flat parts: outlines, round holes, slots, rectangular cutouts, rows and grids of holes, and profiles
 of lines and arcs. Bends and unfolding are not handled yet. A person approves every part before it is cut.</p>
+</section>
 
-<h2 id="why">Why it exists</h2>
+<section id="why">
+<p class="eyebrow">02 · Why it exists</p>
+<h2>Models read. <em class="serif">Geometry decides.</em></h2>
 <p>Fabrication shops receive customer drawings as PDFs and print-outs. Before a part can be cut, someone redraws
 its flat pattern in CAD for the nesting software, by hand, one part at a time. It is slow, and a mistyped
 dimension becomes scrapped material.</p>
 <p>Language models can now read drawings, but they can't be trusted on their own: they misread values and miss
-holes, and do it confidently. Eisen's rule is that <b>models read, and deterministic geometry decides</b>. The
-model never has the last word: every value is checked, and a DXF exists only when nothing blocks.</p>
+holes, and do it confidently. So in Eisen the model never has the last word: every value is checked, and a DXF
+exists only when nothing blocks.</p>
 <p>The model is a choice, not a dependency. Claude or another hosted model gives the best reading. A local model
 keeps the drawings on your own machine. Eisen is open source, so a shop can run all of it itself.</p>
+</section>
 
-<h2 id="setup">Setting it up</h2>
+<section id="setup">
+<p class="eyebrow">03 · Setting it up</p>
+<h2>Connect your model.</h2>
 <p>This server's address is <code>{html.escape(base)}/mcp</code>. Pick what you use:</p>
 <div id="picker" hidden><label for="pick">What are you connecting?</label><select id="pick">{options}</select></div>
 {panels}
@@ -222,10 +263,14 @@ keeps the drawings on your own machine. Eisen is open source, so a shop can run 
 This public server has no accounts. Drawings you send to it are kept for at most {keep_days:g} days, often less
 because the server restarts, and the model's provider sees them too. Use it only for drawings you may share, or run
 Eisen yourself.</p>
+</section>
 
-<h2 id="plans">Expansion plans</h2>
-<ol>{plans}</ol>
-<p class="muted">The design documents describe each step: <a href="{REPO}/tree/master/docs">docs on GitHub</a>.</p>
+<section id="plans">
+<p class="eyebrow">04 · Expansion plans</p>
+<h2>What comes next.</h2>
+<ul class="rows">{plans}</ul>
+<p class="muted">The design documents describe each step: <a href="{REPO}/tree/master/docs">docs on GitHub ↗</a></p>
+</section>
 """, _PICK_JS)
 
 
@@ -254,7 +299,7 @@ drop.ondragover=e=>{{e.preventDefault();drop.classList.add('on')}};
 drop.ondragleave=()=>drop.classList.remove('on');
 drop.ondrop=e=>{{e.preventDefault();drop.classList.remove('on');send(e.dataTransfer.files)}};"""
     return page(f"Eisen workspace {ws[:6]}…", f"""
-<h2>Your workspace</h2>
+<div class='hero' style='padding-bottom:1rem'><p class='eyebrow'>Workspace</p><h1 style='font-size:clamp(2.2rem,5vw,3.2rem)'>Your <em class='serif'>drawings.</em></h1></div>
 <p class="muted">Bookmark this page: it is the only way back to these files. They are kept for up to {keep_days:g} days after their last use,
 and can disappear sooner if the server sleeps or restarts.</p>
 <div class="drop" id="drop"><p>Drop PDFs or images here</p>
@@ -263,7 +308,7 @@ and can disappear sooner if the server sleeps or restarts.</p>
 <div class="card"><h3>Drawings</h3><ul>{files}</ul></div>
 <div class="card"><h3>Exported files</h3><ul>{made}</ul><button class="plain" onclick="location.reload()">Refresh</button></div>
 </div>
-<h2>Tell your assistant</h2>
+<h3 style="margin-top:2.2rem">Tell your assistant</h3>
 <div class="copyable"><pre>{html.escape(tell)}</pre><button type="button" class="copy plain">Copy</button></div>
 <p class="muted">Not connected yet? <a href="/#connect">Set up your model</a> with <code>{html.escape(base)}/mcp</code>.</p>
 <form method="post" action="/w/{ws}/delete" onsubmit="return confirm('Delete this workspace and every file in it?')">
