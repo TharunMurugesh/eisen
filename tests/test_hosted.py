@@ -148,8 +148,9 @@ def test_home_page_guides(hosting):
     assert len(ids) == len(set(ids))
     for i in ids:
         assert f"<option value='{i}'>" in text and f"id='guide-{i}'" in text
-    tools = asyncio.run(server.list_tools())
-    assert {n for n, _ in pages._TOOLS} == {t.name for t in tools if t.name != "read_export"}  # read_export: the view's, not the model's
+    for section in ("id=\"what\"", "id=\"why\"", "id=\"setup\"", "id=\"plans\""):
+        assert section in text
+    assert "action=\"/w\"" not in text            # documentation only: no upload form
 
 
 def test_export_without_drawing_or_material(hosting):

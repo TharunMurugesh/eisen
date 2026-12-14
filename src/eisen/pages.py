@@ -57,14 +57,6 @@ textarea{width:100%;font:inherit;font-size:.9rem;padding:.6rem;border-radius:7px
 footer{border-top:1px solid var(--line);margin-top:3.5rem;padding:1.5rem 0 2.5rem;color:var(--muted);font-size:.9rem}
 """
 
-# a flat part with its dimensions, as a drawing would show it
-_PLATE = """<svg viewBox="0 0 260 190" role="img" aria-label="A dimensioned flat plate with four holes">
-<g fill="none" stroke="currentColor"><rect x="30" y="20" width="200" height="130" rx="10" stroke-width="2.5"/>
-<g stroke-width="2"><circle cx="55" cy="45" r="9"/><circle cx="205" cy="45" r="9"/><circle cx="55" cy="125" r="9"/><circle cx="205" cy="125" r="9"/>
-<rect x="95" y="72" width="70" height="26" rx="13"/></g>
-<path stroke-width="1" d="M30 156v22M230 156v22M30 172h200M236 20h20M236 150h20M250 20v130"/></g>
-<g fill="currentColor" font-size="12" font-family="ui-monospace,monospace"><text x="118" y="168">200</text><text x="0" y="0" transform="translate(246 96) rotate(-90)">130</text><text x="66" y="40">4×Ø18</text></g></svg>"""
-
 _COPY_JS = """
 for (const b of document.querySelectorAll('.copy')) b.onclick = () => {
   navigator.clipboard.writeText(b.parentNode.querySelector('pre').textContent).then(() => {
@@ -75,8 +67,8 @@ for (const b of document.querySelectorAll('.copy')) b.onclick = () => {
 def page(title: str, body: str, script: str = "") -> HTMLResponse:
     doc = (f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
            f"<meta name='robots' content='noindex'><title>{html.escape(title)}</title><style>{STYLE}</style></head><body>"
-           f"<header><div class='wrap'><a class='brand' href='/'>Eisen</a><nav><a href='/#connect'>Connect</a><a href='/#how'>How it works</a>"
-           f"<a href='/#tools'>Tools</a><a href='{REPO}'>Source on GitHub</a></nav></div></header>"
+           f"<header><div class='wrap'><a class='brand' href='/'>Eisen</a><nav><a href='/#what'>What it is</a><a href='/#why'>Why</a><a href='/#setup'>Set up</a>"
+           f"<a href='/#plans'>Plans</a><a href='{REPO}'>GitHub</a></nav></div></header>"
            f"<main class='wrap'>{body}</main>"
            f"<footer><div class='wrap'>Eisen is open source under the <a href='{REPO}/blob/master/LICENSE'>Apache-2.0 licence</a>. "
            f"<a href='{REPO}'>Source code</a> · <a href='{REPO}#readme'>README</a> · <a href='{REPO}/tree/master/docs'>Design documents</a> · "
@@ -109,7 +101,8 @@ def guides(base: str) -> list[tuple[str, str, str, str]]:
          _steps("Open <b>Settings → Connectors</b> on claude.ai or in the desktop app.",
                 "Choose <b>Add custom connector</b>, name it <code>eisen</code> and paste this address:" + _code(url),
                 "Leave authentication empty and save. The connector also appears in the phone app.",
-                "In a new chat, turn eisen on and ask: <i>“Make me an eisen workspace.”</i>")),
+                "In a new chat, turn eisen on, attach a drawing and ask: <i>“Make a DXF of this for nesting with eisen.”</i> "
+                "The files come back in the chat with download buttons.")),
         ("claude-code", hosted, "Claude Code",
          _steps("Run this once:" + _code(f"claude mcp add --transport http --scope user eisen {url}"),
                 "Start Claude Code; <code>/mcp</code> shows whether it is connected.")),
@@ -159,20 +152,6 @@ def guides(base: str) -> list[tuple[str, str, str, str]]:
     ]
 
 
-_TOOLS = [
-    ("new_workspace", "Start a workspace and get its upload link"),
-    ("list_drawings", "List the drawings in a workspace"),
-    ("open_drawing", "Sheet size, what is on it, unit and scale hints, an overview image"),
-    ("view_region", "Zoom into part of the sheet"),
-    ("get_text", "The exact printed text, with positions"),
-    ("get_geometry", "The drawn lines and circles, with coordinates"),
-    ("place_view", "Find a flat view from the outline's printed size"),
-    ("check_part", "Check a reading against the printed values and the drawn geometry"),
-    ("overlay_part", "Show the reading in red over the drawing"),
-    ("export_dxf", "Write the DXF, the part description and a review report"),
-    ("write_job_file", "A job list for nesting, grouped by material and thickness"),
-]
-
 _PICK_JS = """
 const pick = document.getElementById('pick'), guides = document.querySelectorAll('.guide');
 const show = () => guides.forEach(g => g.hidden = g.id !== 'guide-' + pick.value);
@@ -180,7 +159,20 @@ const asked = location.hash.replace('#connect-', '');
 if (document.getElementById('guide-' + asked)) pick.value = asked;
 pick.onchange = () => { show(); history.replaceState(null, '', '#connect-' + pick.value); };
 document.getElementById('picker').hidden = false; show();
-if (asked && asked !== location.hash) document.getElementById('connect').scrollIntoView();"""
+if (asked && asked !== location.hash) document.getElementById('setup').scrollIntoView();"""
+
+
+_PLANS = [
+    ("Measured on real drawings", "A set of real customer drawings with approved DXFs, to measure each model's error rate "
+     "before it is used in production, and an import test with nesting software."),
+    ("Review and approval", "A record of who approved each part and when, and every correction a person makes, kept as "
+     "data to improve the reading. An installer for people who don't use a terminal."),
+    ("More inputs", "Customer DXF files, and DWG converted to DXF first. Reading text that a CAD export has turned into "
+     "line strokes, so printed values on such drawings can be checked too."),
+    ("Formed parts", "Unfolding parts drawn with bends into a flat pattern, with bend lines on their own layer."),
+    ("A trained reader", "A model trained on the approved drawings, offered beside general LLMs behind the same tools, "
+     "if it reads them better."),
+]
 
 
 def home(base: str, keep_days: float) -> HTMLResponse:
@@ -190,38 +182,51 @@ def home(base: str, keep_days: float) -> HTMLResponse:
         inner = "".join(f"<option value='{i}'>{html.escape(n)}</option>" for i, gr, n, _ in all_guides if gr == group)
         options += f"<optgroup label='{html.escape(group)}'>{inner}</optgroup>"
     panels = "".join(f"<div class='guide card' id='guide-{i}'><h3>{html.escape(n)}</h3>{body}</div>" for i, _, n, body in all_guides)
-    tools = "".join(f"<tr><td><code>{n}</code></td><td>{html.escape(d)}</td></tr>" for n, d in _TOOLS)
-    return page("Eisen: sheet metal drawings to DXF, over MCP", f"""
-<section class="hero"><div>
-<h1>Sheet metal drawings to nesting-ready DXF</h1>
-<p class="lead">Eisen is an MCP server. Your AI model reads the drawing; Eisen measures it, checks every value
-and writes the files. A person approves each part before it is cut.</p>
-<div class="actions"><a class="btn" href="#connect">Connect your model</a>
-<form method="post" action="/w"><button class="plain">Upload drawings</button></form>
-<a class="btn plain" href="{REPO}">Source code</a></div>
-</div>{_PLATE}</section>
+    plans = "".join(f"<li><b>{html.escape(t)}.</b> {html.escape(d)}</li>" for t, d in _PLANS)
+    return page("Eisen: sheet metal drawings to DXF", f"""
+<h1 style="margin-top:2.5rem">Eisen</h1>
+<p class="lead">Reads sheet metal drawings and writes DXF files ready for nesting.</p>
 
-<h2 id="how">How it works</h2>
-<div class="cards">
-<div class="card"><h3>1. Upload</h3><p>Ask your assistant for a workspace, or press <b>Upload drawings</b>. PDFs and images work, from a computer or a phone.</p></div>
-<div class="card"><h3>2. Read and check</h3><p>The model writes down the part with evidence for every value. Eisen checks it against the printed text and the drawn lines, and blocks what doesn't match.</p></div>
-<div class="card"><h3>3. Download</h3><p>A DXF that has been read back and verified, the part as JSON, a review report, and a job list grouped by material and thickness.</p></div>
-</div>
-<p class="muted">Handles flat parts: circles, slots, rectangles, hole patterns and line-and-arc profiles, in millimetres or inches. Bends and unfolding are not handled.</p>
+<h2 id="what">What it is</h2>
+<p>Eisen is an <a href="https://modelcontextprotocol.io">MCP</a> server: a set of tools an AI model uses to read a
+sheet metal drawing (a PDF, or an image such as a scan or screenshot) and turn its flat part into a DXF file that
+AutoCAD and nesting software import directly.</p>
+<p>The model does the reading. Eisen gives it the drawing's exact text and line geometry, and zoomed images. The
+model writes the part down as a description in which every value says where it came from: a printed dimension, a
+calculation from printed numbers, a stated assumption, or a measurement. Eisen then checks that description against
+the printed text and the drawn lines. Anything that doesn't match blocks the export. What passes becomes:</p>
+<ul>
+<li>a DXF per part (AutoCAD 2000, millimetres or inches), read back and verified after writing;</li>
+<li>the part description as JSON;</li>
+<li>a review report listing every value with its source, and what a person should look at;</li>
+<li>a job list for a batch, grouped by material and thickness.</li>
+</ul>
+<p>It handles flat parts: outlines, round holes, slots, rectangular cutouts, rows and grids of holes, and profiles
+of lines and arcs. Bends and unfolding are not handled yet. A person approves every part before it is cut.</p>
 
-<h2 id="connect">Connect your model</h2>
+<h2 id="why">Why it exists</h2>
+<p>Fabrication shops receive customer drawings as PDFs and print-outs. Before a part can be cut, someone redraws
+its flat pattern in CAD for the nesting software, by hand, one part at a time. It is slow, and a mistyped
+dimension becomes scrapped material.</p>
+<p>Language models can now read drawings, but they can't be trusted on their own: they misread values and miss
+holes, and do it confidently. Eisen's rule is that <b>models read, and deterministic geometry decides</b>. The
+model never has the last word: every value is checked, and a DXF exists only when nothing blocks.</p>
+<p>The model is a choice, not a dependency. Claude or another hosted model gives the best reading. A local model
+keeps the drawings on your own machine. Eisen is open source, so a shop can run all of it itself.</p>
+
+<h2 id="setup">Setting it up</h2>
+<p>This server's address is <code>{html.escape(base)}/mcp</code>. Pick what you use:</p>
 <div id="picker" hidden><label for="pick">What are you connecting?</label><select id="pick">{options}</select></div>
 {panels}
-<p class="muted">The model must support tool calls, and to read drawings it should also accept images.</p>
+<p class="muted">The model must support tool calls, and to read drawings it should also accept images.
+This public server has no accounts. Drawings you send to it are kept for at most {keep_days:g} days, often less
+because the server restarts, and the model's provider sees them too. Use it only for drawings you may share, or run
+Eisen yourself.</p>
 
-<h2 id="tools">Tools the model gets</h2>
-<div class="card"><details><summary>Show all {len(_TOOLS)} tools</summary><table>{tools}</table></details></div>
-
-<h2>Before you upload</h2>
-<div class="note">
-<p>This is a public server with no accounts. Anyone with a workspace's link can open it, and your drawing is sent to this server and to your model's provider. Upload only drawings you are allowed to share.</p>
-<p>Files are kept for up to {keep_days:g} days after their last use, and can disappear sooner when the server sleeps or restarts, so download your exports right away. The first request after a quiet spell takes about a minute.</p>
-</div>""", _PICK_JS)
+<h2 id="plans">Expansion plans</h2>
+<ol>{plans}</ol>
+<p class="muted">The design documents describe each step: <a href="{REPO}/tree/master/docs">docs on GitHub</a>.</p>
+""", _PICK_JS)
 
 
 def workspace(ws: str, d: Path, base: str, keep_days: float, max_file_mb: float) -> HTMLResponse:
