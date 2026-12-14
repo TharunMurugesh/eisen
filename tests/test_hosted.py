@@ -10,7 +10,7 @@ import pytest
 from mcp import Client
 from starlette.testclient import TestClient
 
-from eisen import hosted, pages, sheet
+from eisen import download_view, hosted, pages, sheet
 from eisen.server import INSTRUCTIONS, serve_hosted, serve_local, server
 
 URL = "https://eisen.example"
@@ -149,7 +149,7 @@ def test_home_page_guides(hosting):
     for i in ids:
         assert f"<option value='{i}'>" in text and f"id='guide-{i}'" in text
     tools = asyncio.run(server.list_tools())
-    assert {n for n, _ in pages._TOOLS} == {t.name for t in tools}
+    assert {n for n, _ in pages._TOOLS} == {t.name for t in tools if t.name != "read_export"}  # read_export: the view's, not the model's
 
 
 def test_export_without_drawing_or_material(hosting):
@@ -166,3 +166,33 @@ def test_export_without_drawing_or_material(hosting):
     ws, folder, name = out["dxf"].split("/")
     assert folder == "eisen_out" and name == "FL-1.dxf"
     assert hosting.workspace(ws) is not None and out["downloads"]["dxf"] == f"{URL}/files/{out['dxf']}"
+
+
+def test_download_view(hosting, mp_reading, drawings):
+    async def go():
+        async with Client(server) as c:
+            tools = {t.name: t for t in (await c.list_tools()).tools}
+            res = await c.read_resource(download_view.URI)
+            return tools, res
+    tools, res = asyncio.run(go())
+    for name in ("export_dxf", "write_job_file"):
+        assert tools[name].meta["ui"]["resourceUri"] == download_view.URI
+    assert tools["read_export"].meta["ui"]["visibility"] == ["app"]
+    page = res.contents[0]
+    assert page.mime_type == "text/html;profile=mcp-app" and "downloadFile" in page.text
+    assert page.meta["ui"]["csp"]["resourceDomains"] == ["https://unpkg.com"]
+
+    ws = hosting.new_workspace()
+    shutil.copy(drawings["mounting_plate"][0], hosting.data / ws / "plate.pdf")
+    mp_reading["source"]["file"] = f"{ws}/plate.pdf"
+    out = json.loads(text(call("export_dxf", {"part": mp_reading})))
+    dxf = call("read_export", {"path": out["downloads"]["dxf"]})
+    assert not dxf.is_error and text(dxf).startswith("  0\nSECTION")
+    assert call("read_export", {"path": f"{ws}/plate.pdf"}).is_error
+
+
+def test_download_view_only_when_hosted(tmp_path):
+    serve_hosted(tmp_path / "d", URL)
+    serve_local()
+    names = {t.name: t for t in server._tool_manager.list_tools()}
+    assert "read_export" not in names and not (names["export_dxf"].meta or {}).get("ui")

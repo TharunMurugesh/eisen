@@ -28,7 +28,7 @@ from .dxf import PROFILES, dxf_filename, write_dxf
 from .geometry import part_contours, to_sheet_fn
 from .report import part_report_md, write_job_csv
 from .schema import Part, PartInfo
-from . import hosted
+from . import download_view, hosted
 from .sheet import DRAWING_EXTENSIONS, Arc, Line, Render, load_sheet, render, resolve_path, sheet_format, show_path, width_histogram
 from .placement import find_view, scale_ratio_text
 from .units import mm_per_unit, scale_hints, unit_hints
@@ -535,14 +535,48 @@ def serve_hosted(data_dir: str | Path, public_url: str = "", keep_days: float = 
             return json.dumps({"workspace": ws, "upload_link": hh.page_url(ws),
                                "next": "Send the user the upload link. When they say the drawings are there, call list_drawings with the workspace."})
         server._lowlevel_server.instructions = INSTRUCTIONS + hosted.INSTRUCTIONS.format(url=h.public_url, days=h.keep_days)
+    _add_download_view()
     return h
+
+
+_SHOWS_DOWNLOADS = ("export_dxf", "write_job_file")
+
+
+def _add_download_view() -> None:
+    """Show the written files in the chat with download buttons (an MCP App), for hosts that render apps."""
+    from mcp.server.apps import Apps, ResourceCsp
+    if not getattr(server, "_eisen_download_view", False):
+        apps = Apps()
+        apps.add_html_resource(download_view.URI, download_view.HTML, name="Eisen downloads",
+                               description="Download buttons for the files an export wrote",
+                               csp=ResourceCsp(resource_domains=["https://unpkg.com"]), prefers_border=True)
+        server._apply_extension(apps)
+        server._eisen_download_view = True
+    for name in _SHOWS_DOWNLOADS:
+        tool = server._tool_manager.get_tool(name)
+        tool.meta = {**(tool.meta or {}), "ui": {"resourceUri": download_view.URI}}
+    if server._tool_manager.get_tool("read_export") is None:
+        @_tool(structured_output=False, meta={"ui": {"resourceUri": download_view.URI, "visibility": ["app"]}})
+        def read_export(path: str) -> str:
+            """The text of a file an export wrote, for the download view's buttons."""
+            p = resolve_path(path)
+            if not p.is_file() or p.suffix.lower() not in (".dxf", ".json", ".md", ".csv"):
+                raise ValueError(f"Not an exported file: {show_path(p)}")
+            if p.stat().st_size > 20_000_000:
+                raise ValueError(f"{p.name} is too large to send through the chat; use its download link")
+            return p.read_text(encoding="utf-8", errors="replace")
 
 
 def serve_local() -> None:
     """Undo serve_hosted (the web routes stay, unused by stdio)."""
     hosted.reset()
-    if "new_workspace" in {t.name for t in server._tool_manager.list_tools()}:
-        server.remove_tool("new_workspace")
+    for name in ("new_workspace", "read_export"):
+        if server._tool_manager.get_tool(name) is not None:
+            server.remove_tool(name)
+    for name in _SHOWS_DOWNLOADS:
+        tool = server._tool_manager.get_tool(name)
+        if tool.meta:
+            tool.meta = {k: v for k, v in tool.meta.items() if k != "ui"} or None
     server._lowlevel_server.instructions = INSTRUCTIONS
 
 

@@ -153,10 +153,16 @@ def public_url_from_env() -> str:
 
 
 INSTRUCTIONS = """
-This server is hosted: it can't see files on the user's computer or phone. Drawings are uploaded to a workspace.
-If the user hasn't given you a workspace (an id, or a link like {url}/w/<id>), call new_workspace and give them its link
-to upload the drawings; then list_drawings('<id>') gives their paths, '<id>/<file>'. Exports and job files come back with
-download links: give those to the user. A workspace is deleted {days:g} days after it was last used, or sooner if the server restarts."""
+This server is hosted: it can't see files on the user's computer or phone, nor files attached to the chat.
+- Drawing attached to the chat: read it yourself and write the part with printed evidence as text (no text_id), leave
+  source.file out, and go on to check_part and export_dxf. No upload is needed; the export goes to a new workspace.
+  Offer the upload link (new_workspace) only as an option: with the drawing on the server, the check can also compare the
+  reading with the drawn lines and the PDF's text.
+- Drawings to upload, or a workspace the user gives you (an id, or a link like {url}/w/<id>): list_drawings('<id>') gives
+  their paths, '<id>/<file>'.
+- The written files appear in the chat under export_dxf and write_job_file with download buttons, where the app supports
+  it; also give the user the download links from the result. Files are deleted {days:g} days after their last use, or
+  sooner if the server restarts, so the user should download them right away."""
 
 
 # ---- routes -----------------------------------------------------------------------------------------------

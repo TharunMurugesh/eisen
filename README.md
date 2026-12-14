@@ -300,6 +300,11 @@ eisen-mcp --http --host 0.0.0.0 --port 7860 --data /srv/eisen --public-url https
   you the link.
 - Tools take paths like `<id>/plate.pdf` and reach nothing outside the workspaces. Exports go to
   `<id>/eisen_out/` and come back with download links.
+- In apps that show MCP Apps (claude.ai, the Claude desktop and phone apps), `export_dxf` and
+  `write_job_file` show the files in the chat with download buttons.
+- A drawing attached to the chat can't reach the server, but the model can still read it and export:
+  without the drawing, the check can't compare the reading with the drawn lines, and the report says
+  so. Material, thickness and quantity are optional; the report flags them when missing.
 - A workspace is deleted 7 days after its last use (`--keep-days`). Uploads are PDFs and images up
   to 30 MB.
 
