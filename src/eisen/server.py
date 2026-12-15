@@ -472,6 +472,7 @@ def _export_one(part: Part, report, out_dir: str | None, profile: str) -> dict:
         "dxf": show_path(dxf_path), "mdf_json": show_path(mdf_path), "report": show_path(report_path),
         **_downloads(dxf=dxf_path, mdf_json=mdf_path, report=report_path),
         "dxf_verified": verification["ok"],
+        "checked_against_drawing": "crosscheck" in report.summary,
         "failed_dxf_checks": [c for c in verification["checks"] if not c["ok"]],
         "to_review": [f"{i['code']}: {i['message']}" for i in d["issues"] if i["severity"] == "review"],
     }

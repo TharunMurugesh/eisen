@@ -37,12 +37,12 @@ def _ext_apps() -> str:
 HTML = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{color-scheme:light dark;--ink:#1b1f24;--muted:#5c6670;--line:#dde1e6;--accent:#1765c1;--accent-ink:#fff;--bg:transparent;--ok:#2b8a3e;--bad:#c92a2a}
-@media (prefers-color-scheme:dark){:root{--ink:#e6e9ed;--muted:#9aa4af;--line:#2f353d;--accent:#5aa2f0;--accent-ink:#08121f;--ok:#69db7c;--bad:#ff8787}}
+:root{color-scheme:light dark;--ink:#1b1f24;--muted:#5c6670;--line:#dde1e6;--accent:#1765c1;--accent-ink:#fff;--bg:transparent;--ok:#2b8a3e;--bad:#c92a2a;--warn:#a05a00}
+@media (prefers-color-scheme:dark){:root{--ink:#e6e9ed;--muted:#9aa4af;--line:#2f353d;--accent:#5aa2f0;--accent-ink:#08121f;--ok:#69db7c;--bad:#ff8787;--warn:#ffc078}}
 body{font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:12px 14px;color:var(--ink);background:var(--bg)}
 h1{font-size:15px;margin:0 0 8px;display:flex;gap:8px;align-items:center}
 .tag{font-size:12px;font-weight:600;padding:1px 8px;border-radius:99px;border:1px solid currentColor}
-.ok{color:var(--ok)}.bad{color:var(--bad)}.muted{color:var(--muted)}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.muted{color:var(--muted)}
 ul{list-style:none;padding:0;margin:0 0 10px}
 li{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--line)}
 li:first-child{border-top:0}
@@ -113,9 +113,12 @@ function show(result) {
   }
   const canSave = !!app.getHostCapabilities()?.downloadFile;
   const verified = data && (data.dxf_verified === true || (data.items || []).every(i => i.dxf_verified !== false));
+  const parts = data ? (data.items || [data]) : [];
+  const unchecked = parts.some(i => i.checked_against_drawing === false);
   const review = data ? (data.to_review || []).length + (data.items || []).reduce((n, i) => n + (i.to_review || []).length, 0) : 0;
   root.innerHTML =
-    `<h1>Eisen export ${data && "rows" in data ? "" : verified ? '<span class="tag ok">DXF verified</span>' : '<span class="tag bad">DXF not verified</span>'}</h1>` +
+    `<h1>Eisen export ${data && "rows" in data ? "" : verified ? '<span class="tag ok">DXF verified</span>' : '<span class="tag bad">DXF not verified</span>'}` +
+    `${unchecked ? ' <span class="tag warn">not checked against the drawing</span>' : ""}</h1>` +
     "<ul>" + urls.map((u, i) => { const n = nameOf(u), [k] = kindOf(n);
       return `<li><span class="name">${esc(n)}<br><span class="kind">${esc(k)}</span></span><button data-i="${i}">${canSave ? "Download" : "Open"}</button></li>`; }).join("") + "</ul>" +
     (canSave && urls.length > 1 ? '<button class="primary" id="all">Download all</button> ' : "") +

@@ -253,8 +253,9 @@ INSTRUCTIONS = """
 This server is hosted: it can't see files on the user's computer or phone, nor files attached to the chat.
 - Drawing attached to the chat: read it yourself and write the part with printed evidence as text (no text_id), leave
   source.file out, and go on to check_part and export_dxf. No upload is needed; the export goes to a new workspace.
-  Offer the upload link (new_workspace) only as an option: with the drawing on the server, the check can also compare the
-  reading with the drawn lines and the PDF's text.
+  Such an export is not checked against the drawing (checked_against_drawing: false). Say so plainly, and offer the
+  upload link (new_workspace): with the drawing on the server, the check also compares the reading with the drawn lines
+  and the PDF's text.
 - Drawings to upload, or a workspace the user gives you (an id, or a link like {url}/w/<id>): list_drawings('<id>') gives
   their paths, '<id>/<file>'.
 - The written files appear in the chat under export_dxf and write_job_file with download buttons, where the app supports

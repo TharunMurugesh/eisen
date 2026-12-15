@@ -384,3 +384,14 @@ def test_hole_pattern_mistakes_are_caught(mp_reading):
     assert "COUNT_MISMATCH" in codes(r)
     with pytest.raises(ValueError, match="same place"):
         as_part({**as_grid(mp_reading), "cutouts": [{**as_grid(mp_reading)["cutouts"][0], "dx": 0}]})
+
+
+def test_a_reading_without_its_drawing_says_so(mp_reading):
+    """Read from a picture in the chat: no drawing to compare with. The check says so once, as a review item, and
+    doesn't blame a missing text layer for the printed values it couldn't find."""
+    d = copy.deepcopy(mp_reading)
+    del d["source"]
+    r = check_part(as_part(d))
+    assert "NOT_CHECKED_AGAINST_DRAWING" in codes(r, "review")
+    assert "TEXT_NOT_VERIFIABLE" not in codes(r) and "crosscheck" not in r.summary
+    assert "NOT_CHECKED_AGAINST_DRAWING" not in codes(check_part(as_part(mp_reading)))

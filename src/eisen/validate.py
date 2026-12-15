@@ -301,7 +301,7 @@ class _EvidenceChecker:
                                      f"{' and '.join(what)} could not be checked against the text: this drawing's dimensions are "
                                      "drawn as line strokes, not text. The drawn geometry was still compared with the reading. "
                                      "A person should confirm the printed values.", []))
-        elif self.unverifiable:
+        elif self.unverifiable and self.page is not None:      # no drawing at all is reported on its own
             self.issues.append(Issue("info", "TEXT_NOT_VERIFIABLE",
                                      f"{self.unverifiable} printed value(s) could not be checked: the drawing has no text layer "
                                      "(an image, a scan, or text drawn as lines). A person should confirm them.", []))
@@ -316,6 +316,11 @@ def _resolve_source(part: Part, sheet: Sheet | None) -> tuple[Sheet | None, Page
             sheet = load_sheet(part.source.file)
         except (OSError, ValueError) as e:
             issues.append(Issue("review", "SOURCE_NOT_FOUND", f"Can't open the drawing '{part.source.file}': {e}. Nothing was checked against it.", []))
+    elif sheet is None:
+        issues.append(Issue("review", "NOT_CHECKED_AGAINST_DRAWING",
+                            "No drawing was given (source.file), so the reading was checked only for its own consistency: not "
+                            "against the drawn lines, nor against the drawing's text. A person should compare the DXF with the "
+                            "drawing; or check it again with the drawing.", []))
     page = None
     if sheet is not None:
         try:

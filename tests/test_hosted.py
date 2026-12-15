@@ -158,7 +158,7 @@ def test_tools_on_a_hosted_server(hosting, srv, drawings, mp_reading):
 
     mp_reading["source"]["file"] = f"{ws}/plate.pdf"
     out = json.loads(text(call(srv, "export_dxf", {"part": mp_reading})))
-    assert out["exported"] and out["dxf_verified"]
+    assert out["exported"] and out["dxf_verified"] and out["checked_against_drawing"] is True
     assert out["dxf"].startswith(f"{ws}/eisen_out/")
     assert out["downloads"]["dxf"] == f"{URL}/files/{out['dxf']}"
     assert (hosting.data / out["dxf"]).is_file()
@@ -205,6 +205,7 @@ def test_export_without_drawing_or_material(hosting, srv):
     out = json.loads(text(call(srv, "export_dxf", {"part": part})))
     assert out["exported"] and out["dxf_verified"], out
     assert any(m.startswith("MATERIAL_MISSING") for m in out["to_review"])
+    assert out["checked_against_drawing"] is False and any(m.startswith("NOT_CHECKED_AGAINST_DRAWING") for m in out["to_review"])
     ws, folder, name = out["dxf"].split("/")
     assert folder == "eisen_out" and name == "FL-1.dxf"
     assert hosting.workspace(ws) is not None and out["downloads"]["dxf"] == f"{URL}/files/{out['dxf']}"
