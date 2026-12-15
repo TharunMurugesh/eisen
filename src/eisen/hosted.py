@@ -260,7 +260,7 @@ This server is hosted: it can't see files on the user's computer or phone, nor f
   their paths, '<id>/<file>'.
 - The written files appear in the chat under export_dxf and write_job_file with download buttons, where the app supports
   it; also give the user the download links from the result. Files are deleted {days:g} days after their last use, or
-  sooner if the server restarts, so the user should download them right away."""
+  sooner if the server restarts or runs short of space, so the user should download them right away."""
 
 
 # ---- routes -----------------------------------------------------------------------------------------------

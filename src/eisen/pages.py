@@ -314,7 +314,7 @@ document.getElementById('delete').onsubmit=e=>{{if(!confirm('Delete this workspa
     return page(f"Eisen workspace {ws[:6]}…", f"""
 <div class='hero compact'><p class='eyebrow'>Workspace</p><h1>Your drawings</h1></div>
 <p class="muted">Bookmark this page: it is the only way back to these files. They are kept for up to {keep_days:g} days after their last use,
-and can disappear sooner if the server sleeps or restarts.</p>
+and can disappear sooner if the server sleeps, restarts or runs short of space.</p>
 <div class="drop" id="drop"><p>Drop PDFs or images here</p>
 <input type="file" id="pick" multiple accept="{','.join(sorted(DRAWING_EXTENSIONS))}"><p id="status" class="muted"></p></div>
 <div class="cards">
