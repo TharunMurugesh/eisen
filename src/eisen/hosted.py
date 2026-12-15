@@ -8,6 +8,10 @@ A hosted server can't see the files on the user's computer or phone, and the fil
   or written.
 - Exports go to `<id>/eisen_out/` and come back as download links.
 - A workspace is deleted `keep_days` after it was last used.
+
+Anyone can use a public server, so what one caller can cost the others is bounded: uploads are streamed to disk and
+checked by their content, the space they take is capped (the least recently used workspaces make room), tool calls
+run a few at a time, and a PDF or image too large to read safely in this memory is refused.
 """
 
 from __future__ import annotations
@@ -18,7 +22,9 @@ import re
 import secrets
 import shutil
 import time
-from dataclasses import dataclass
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote
 
@@ -39,7 +45,19 @@ class Hosting(sheet.Paths):
     public_url: str = ""          # https://host, no trailing slash; links are relative without it
     keep_days: float = 7
     max_file_mb: float = 30
-    max_files: int = 200
+    max_files: int = 200          # per workspace
+    max_workspace_mb: float = 200
+    max_workspaces: int = 300
+    max_total_mb: float = 1000    # all workspaces together
+    min_free_mb: float = 200      # disk space always left free
+    max_busy: int = 2             # tool calls at once: the rest wait their turn
+    busy_wait_s: float = 60       # ... this long at most
+    max_pdf_pages: int | None = 100
+    max_image_px: int | None = 60_000_000   # an A1 sheet scanned at 300 dpi is about 70 million
+    _last_expire: float = field(default=0.0, init=False, repr=False)
+
+    def __post_init__(self):
+        self._turns = anyio.CapacityLimiter(self.max_busy)
 
     # ---- paths ----------------------------------------------------------------------------------------
 
@@ -87,7 +105,9 @@ class Hosting(sheet.Paths):
     # ---- workspaces -----------------------------------------------------------------------------------
 
     def new_workspace(self) -> str:
-        self.expire()
+        self.maybe_expire()
+        if not self.make_room(new_workspace=True):
+            raise ValueError("The server is out of disk space: try again later")
         ws = secrets.token_urlsafe(16)
         (self.data / ws).mkdir(parents=True)
         return ws
@@ -100,18 +120,99 @@ class Hosting(sheet.Paths):
 
     def expire(self, now: float | None = None) -> list[str]:
         """Delete the workspaces not used for keep_days."""
-        cutoff = (now or time.time()) - self.keep_days * 86400
+        now = now or time.time()
+        self._last_expire = now
+        cutoff = now - self.keep_days * 86400
         gone = []
-        if not self.data.is_dir():
-            return gone
-        for d in self.data.iterdir():
-            if d.is_dir() and WORKSPACE_ID.match(d.name) and d.stat().st_mtime < cutoff:
+        for d in self._workspaces():
+            if _mtime(d) < cutoff:
                 shutil.rmtree(d, ignore_errors=True)
                 gone.append(d.name)
         return gone
 
+    def maybe_expire(self, every_s: float = 3600) -> None:
+        """expire(), at most once in every_s: called as the server is used, so it needs no timer of its own."""
+        if time.time() - self._last_expire >= every_s:
+            self.expire()
+
+    def make_room(self, need_bytes: int = 0, new_workspace: bool = False, keep: str | None = None) -> bool:
+        """Delete the least recently used workspaces, never `keep`, until there is room: for need_bytes more within
+        max_total_mb and with min_free_mb of disk left, and for one more workspace if new_workspace. False if even
+        that leaves no room. The files are the user's to download right away, so making room for new work wins
+        over keeping old work, and one caller can't shut the others out by filling the server."""
+        spaces = sorted(self._workspaces(), key=_mtime)
+        sizes = {d.name: _bytes(d) for d in spaces}
+
+        def room() -> bool:
+            return ((not new_workspace or len(sizes) < self.max_workspaces)
+                    and sum(sizes.values()) + need_bytes <= self.max_total_mb * 1e6
+                    and shutil.disk_usage(self.data).free - need_bytes >= self.min_free_mb * 1e6)
+
+        for d in spaces:
+            if room():
+                return True
+            if d.name != keep:
+                shutil.rmtree(d, ignore_errors=True)
+                sizes.pop(d.name)
+        return room()
+
+    def _workspaces(self) -> list[Path]:
+        if not self.data.is_dir():
+            return []
+        return [d for d in self.data.iterdir() if WORKSPACE_ID.match(d.name) and d.is_dir()]
+
+    @asynccontextmanager
+    async def turn(self) -> AsyncIterator[None]:
+        """A turn to run a tool: at most max_busy at once, so that a few large drawings can't run the server out of
+        memory. Waited for in the event loop, not in a worker thread: a queue of waiting calls must not take the
+        threads every other request needs."""
+        me = object()
+        with anyio.move_on_after(self.busy_wait_s) as waited:
+            await self._turns.acquire_on_behalf_of(me)
+        if waited.cancelled_caught:
+            raise ValueError(f"The server is busy with other drawings ({self.max_busy} at a time). Try again in a minute.")
+        try:
+            yield
+        finally:
+            self._turns.release_on_behalf_of(me)
+
     def page_url(self, ws: str) -> str:
         return f"{self.public_url}/w/{ws}"
+
+
+def _mtime(d: Path) -> float:
+    try:
+        return d.stat().st_mtime
+    except OSError:          # deleted meanwhile
+        return 0.0
+
+
+def _bytes(d: Path) -> int:
+    total = 0
+    for f in d.rglob("*"):
+        try:
+            total += f.stat().st_size if f.is_file() else 0
+        except OSError:
+            pass
+    return total
+
+
+# The first bytes of each drawing type: an upload must be what its name says. A file renamed to .pdf is refused
+# here, at the door, rather than handed to a parser.
+_MAGIC = {".pdf": (), ".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),
+          ".tif": (b"II*\x00", b"MM\x00*"), ".tiff": (b"II*\x00", b"MM\x00*"), ".bmp": (b"BM",), ".webp": ()}
+
+
+def looks_like(path: Path, name: str) -> bool:
+    """Whether the file starts like the drawing type its name says."""
+    with open(path, "rb") as f:
+        head = f.read(1024)
+    ext = Path(name).suffix.lower()
+    if ext == ".pdf":
+        return b"%PDF-" in head          # PDF allows bytes before the header, within the first 1024
+    if ext == ".webp":
+        return head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    return head.startswith(_MAGIC[ext])
 
 
 def safe_filename(name: str) -> str:
@@ -201,11 +302,16 @@ def register(server, h: Hosting) -> None:
 
     @route("/w", methods=["POST"])
     async def create(request: Request) -> Response:
-        return RedirectResponse(f"/w/{h.new_workspace()}", status_code=303)
+        try:
+            ws = await anyio.to_thread.run_sync(h.new_workspace)
+        except ValueError as e:
+            return PlainTextResponse(str(e), status_code=503)
+        return RedirectResponse(f"/w/{ws}", status_code=303)
 
     @route("/w/{ws}", methods=["GET"])
     async def workspace(request: Request) -> Response:
         ws = request.path_params["ws"]
+        await anyio.to_thread.run_sync(h.maybe_expire)
         d = h.workspace(ws)
         if d is None:
             return pages.page("Eisen", "<h1>No such workspace</h1><p>It may have expired. <a href='/'>Start a new one</a>.</p>")
@@ -224,16 +330,34 @@ def register(server, h: Hosting) -> None:
         if len([p for p in d.iterdir() if p.is_file()]) >= h.max_files:
             return PlainTextResponse(f"A workspace holds at most {h.max_files} drawings", status_code=413)
         limit = int(h.max_file_mb * 1e6)
-        body = bytearray()
-        async for chunk in request.stream():
-            body += chunk
-            if len(body) > limit:
-                return PlainTextResponse(f"Over {h.max_file_mb:g} MB", status_code=413)
-        tmp = d / f".{name}.part"
-        await anyio.Path(tmp).write_bytes(bytes(body))
-        tmp.replace(d / name)
+        try:
+            declared = int(request.headers["content-length"])
+        except (KeyError, ValueError):
+            declared = None
+        if declared is not None and declared > limit:
+            return PlainTextResponse(f"Over {h.max_file_mb:g} MB", status_code=413)
+        need = limit if declared is None else declared
+        if await anyio.to_thread.run_sync(_bytes, d) + need > h.max_workspace_mb * 1e6:
+            return PlainTextResponse(f"A workspace holds at most {h.max_workspace_mb:g} MB: start a new one", status_code=413)
+        if not await anyio.to_thread.run_sync(functools.partial(h.make_room, need, keep=d.name)):
+            return PlainTextResponse("The server is out of disk space: try again later", status_code=507)
+        # Streamed to a hidden file, so a refused or broken upload never shows as a drawing, and memory stays flat.
+        tmp = d / f".{secrets.token_hex(6)}.part"
+        size = 0
+        try:
+            async with await anyio.open_file(tmp, "wb") as f:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > limit:
+                        return PlainTextResponse(f"Over {h.max_file_mb:g} MB", status_code=413)
+                    await f.write(chunk)
+            if not looks_like(tmp, name):
+                return PlainTextResponse(f"{name} is not a {Path(name).suffix[1:].upper()} file", status_code=415)
+            tmp.replace(d / name)
+        finally:
+            tmp.unlink(missing_ok=True)
         os.utime(d)
-        return JSONResponse({"path": f"{d.name}/{name}", "bytes": len(body)})
+        return JSONResponse({"path": f"{d.name}/{name}", "bytes": size})
 
     @route("/w/{ws}/delete", methods=["POST"])
     async def delete(request: Request) -> Response:

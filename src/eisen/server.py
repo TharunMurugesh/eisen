@@ -5,6 +5,7 @@ Run with `eisen-mcp` (stdio) or `eisen-mcp --http` (streamable HTTP, for clients
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import io
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import anyio
 import numpy as np
 from PIL import Image as PILImage
 from PIL import ImageDraw, ImageFont
@@ -550,17 +552,22 @@ def read_export(path: str) -> str:
 
 # ---- servers ------------------------------------------------------------------------------------------
 
-def _bind(fn: Callable[..., Any], paths: sheet.Paths) -> Callable[..., Any]:
-    """fn as one server's tool. Its paths resolve that server's way, and its expected failures reach the model: the
-    SDK shows the model only "Error executing tool" for any exception but ToolError, so a missing file, a bad region
-    or an unknown part_ref would leave it guessing. Those raise ValueError or OSError, passed on as ToolError."""
-    @functools.wraps(fn)
-    def tool(*a, **kw):
+def _bind(fn: Callable[..., Any], paths: sheet.Paths, turn=None) -> Callable[..., Any]:
+    """fn as one server's tool. Its paths resolve that server's way; on a hosted server it waits for its turn (see
+    Hosting.turn) and then runs in a worker thread, as the SDK runs a plain function. Its expected failures reach the
+    model: the SDK shows the model only "Error executing tool" for any exception but ToolError, so a missing file, a
+    bad region or an unknown part_ref would leave it guessing. Those raise ValueError or OSError, passed on as ToolError."""
+    def run(*a, **kw):
         with sheet.using_paths(paths):
-            try:
-                return fn(*a, **kw)
-            except (ValueError, OSError) as e:
-                raise ToolError(str(e)) from e
+            return fn(*a, **kw)
+
+    @functools.wraps(fn)
+    async def tool(*a, **kw):
+        try:
+            async with turn() if turn else contextlib.nullcontext():
+                return await anyio.to_thread.run_sync(functools.partial(run, *a, **kw))
+        except (ValueError, OSError) as e:
+            raise ToolError(str(e)) from e
     return tool
 
 
@@ -591,7 +598,7 @@ def create_server(hosting: hosted.Hosting | None = None) -> MCPServer:
     for spec in _TOOLS:
         if spec.hosted_only and hosting is None:
             continue
-        srv.add_tool(_bind(spec.fn, hosting or sheet.LOCAL), structured_output=False,
+        srv.add_tool(_bind(spec.fn, hosting or sheet.LOCAL, hosting.turn if hosting else None), structured_output=False,
                      meta=_ui(spec) if hosting is not None else None)
     srv.prompt()(read_drawing)
     if hosting is not None:

@@ -7,12 +7,17 @@ import re
 import shutil
 import time
 
+import anyio
 import pytest
 from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
+from PIL import Image
 from starlette.testclient import TestClient
 
 from eisen import download_view, hosted, pages, sheet
-from eisen.server import INSTRUCTIONS, create_server, server
+from eisen.server import INSTRUCTIONS, _bind, create_server, server
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 URL = "https://eisen.example"
 
@@ -108,7 +113,7 @@ def test_upload_and_download(hosting, srv, drawings):
         refused = web.put(f"/w/{ws}/files/run.sh", content=b"x")
         assert refused.status_code == 415
         locked_down(refused)
-        assert web.put(f"/w/{ws}/files/%2E%2E%2Fx.pdf", content=b"x").status_code in (200, 404)  # stored flat if at all
+        assert web.put(f"/w/{ws}/files/%2E%2E%2Fx.pdf", content=pdf).status_code == 404   # a name has no folders
         assert not (hosting.data / "x.pdf").exists()
         assert web.put("/w/" + "A" * 22 + "/files/a.pdf", content=b"x").status_code == 404
         hosting.max_file_mb = 0.001
@@ -223,3 +228,92 @@ def test_download_view(hosting, srv, mp_reading, drawings):
     dxf = call(srv, "read_export", {"path": out["downloads"]["dxf"]})
     assert not dxf.is_error and text(dxf).startswith("  0\nSECTION")
     assert call(srv, "read_export", {"path": f"{ws}/plate.pdf"}).is_error
+
+
+def test_uploads_are_checked_by_content(hosting, srv, tmp_path):
+    png = tmp_path / "a.png"
+    Image.new("L", (20, 10), 255).save(png)
+    with TestClient(srv.streamable_http_app(host="0.0.0.0")) as web:
+        ws = hosting.new_workspace()
+        assert web.put(f"/w/{ws}/files/scan.png", content=png.read_bytes()).status_code == 200
+        for name, body in (("renamed.pdf", png.read_bytes()), ("scan2.png", b"%PDF-1.7 ..."), ("x.webp", b"RIFF0000WAVE")):
+            r = web.put(f"/w/{ws}/files/{name}", content=body)
+            assert r.status_code == 415 and "is not a" in r.text
+        hosting.max_file_mb = 0.001                    # streamed with no length given: stopped as it passes the limit
+        r = web.put(f"/w/{ws}/files/big.pdf", content=iter([b"%PDF-1.7 " + b"x" * 600, b"x" * 600]))
+        assert r.status_code == 413
+    assert sorted(p.name for p in (hosting.data / ws).iterdir()) == ["scan.png"]     # nothing half-written left
+    assert set(hosted._MAGIC) == sheet.DRAWING_EXTENSIONS
+
+
+def test_space_is_capped_and_old_workspaces_make_room(tmp_path, drawings):
+    h = hosted.open_hosting(tmp_path / "d", URL)
+    h.max_workspaces = 2
+    first, second = h.new_workspace(), h.new_workspace()
+    os.utime(h.data / first, (1, 1))                   # least recently used
+    third = h.new_workspace()
+    assert h.workspace(first) is None and h.workspace(second) and h.workspace(third)
+
+    pdf = drawings["mounting_plate"][0].read_bytes()
+    h.max_total_mb = 1.5 * len(pdf) / 1e6               # room for one copy, not two
+    with TestClient(create_server(h).streamable_http_app(host="0.0.0.0")) as web:
+        assert web.put(f"/w/{second}/files/a.pdf", content=pdf).status_code == 200
+        os.utime(h.data / second, (1, 1))
+        assert web.put(f"/w/{third}/files/b.pdf", content=pdf).status_code == 200
+        assert h.workspace(second) is None              # made room
+        h.max_total_mb = 0.5 * len(pdf) / 1e6
+        r = web.put(f"/w/{third}/files/c.pdf", content=pdf)
+        assert r.status_code == 507                     # only the workspace being written to is left: no room
+        h.max_workspace_mb, h.max_total_mb = 0.5 * len(pdf) / 1e6, 1000
+        assert web.put(f"/w/{third}/files/d.pdf", content=pdf).status_code == 413
+
+
+def test_expiry_runs_as_the_server_is_used(tmp_path):
+    h = hosted.open_hosting(tmp_path / "d", URL)
+    old = h.new_workspace()
+    os.utime(h.data / old, (1, 1))
+    h.maybe_expire()
+    assert h.workspace(old) is not None                 # expired at start up: not again within the hour
+    h._last_expire -= 3600
+    h.new_workspace()
+    assert h.workspace(old) is None
+
+
+def test_tools_take_turns_on_a_hosted_server(tmp_path):
+    h = hosted.Hosting(tmp_path, URL, max_busy=1, busy_wait_s=0.3)
+
+    def slow(seconds: float) -> str:
+        """Hold a turn."""
+        time.sleep(seconds)
+        return "done"
+
+    tool = _bind(slow, h, h.turn)
+    results = []
+
+    async def run(seconds):
+        try:
+            results.append(await tool(seconds))
+        except ToolError as e:
+            results.append(str(e))
+
+    async def both():
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(run, 1.0)
+            await anyio.sleep(0.05)
+            tg.start_soon(run, 0.0)
+    anyio.run(both)
+    assert results[0].startswith("The server is busy") and results[1] == "done"
+    assert anyio.run(tool, 0.0) == "done"               # the turn was given back
+
+
+def test_a_hosted_server_refuses_drawings_too_large_to_read(tmp_path):
+    h = hosted.Hosting(tmp_path, URL, max_pdf_pages=1, max_image_px=10_000)
+    ws = h.new_workspace()
+    shutil.copy(os.path.join(ROOT, "samples", "batch_two_parts.pdf"), h.data / ws / "two.pdf")
+    Image.new("L", (200, 100), 255).save(h.data / ws / "big.png")
+    with sheet.using_paths(h):
+        with pytest.raises(ValueError, match="more than 1 pages"):
+            sheet.load_sheet(f"{ws}/two.pdf")
+        with pytest.raises(ValueError, match="200 × 100 pixels"):
+            sheet.load_sheet(f"{ws}/big.png")
+    assert len(sheet.load_sheet(h.data / ws / "two.pdf").pages) == 2     # locally there is no such limit

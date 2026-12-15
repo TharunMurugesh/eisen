@@ -305,8 +305,12 @@ eisen-mcp --http --host 0.0.0.0 --port 7860 --data /srv/eisen --public-url https
 - A drawing attached to the chat can't reach the server, but the model can still read it and export:
   without the drawing, the check can't compare the reading with the drawn lines, and the report says
   so. Material, thickness and quantity are optional; the report flags them when missing.
-- A workspace is deleted 7 days after its last use (`--keep-days`). Uploads are PDFs and images up
-  to 30 MB.
+- A workspace is deleted 7 days after its last use (`--keep-days`).
+- Limits, since anyone can use it: uploads are PDFs and images up to 30 MB, checked by their content,
+  and up to 200 MB a workspace. When the server runs short of space (1 GB for all workspaces), the
+  least recently used workspaces are deleted to make room. It reads PDFs of up to 100 pages and images
+  of up to 60 million pixels, and runs two tool calls at a time: a call waits up to a minute for its
+  turn, then says the server is busy. The defaults are in `Hosting` in `src/eisen/hosted.py`.
 
 There are no accounts: whoever has a workspace's link can open it, and anyone can use the server.
 Don't upload drawings to a server you don't run, unless the customer allows it.

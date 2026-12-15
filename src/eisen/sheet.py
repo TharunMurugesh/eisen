@@ -11,6 +11,7 @@ arc approximation matches exactly.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import math
 import threading
 from collections.abc import Iterator
@@ -38,7 +39,11 @@ DRAWING_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
 
 class Paths:
     """How a path a caller gives maps to a file, and how a file is shown back. Locally, any path on this machine.
-    A hosted server (see hosted.py) has its own: paths name files in upload workspaces, and nothing outside them."""
+    A hosted server (see hosted.py) has its own: paths name files in upload workspaces, and nothing outside them.
+    It also limits the drawings it reads, to what its memory can take."""
+
+    max_pdf_pages: int | None = None
+    max_image_px: int | None = None
 
     @staticmethod
     def resolve(path: str | Path) -> Path:
@@ -271,11 +276,12 @@ def load_sheet(path: str | Path) -> Sheet:
     if not p.exists():
         raise FileNotFoundError(f"No such drawing: {show_path(p)}")
     st = p.stat()
-    return _load_cached(str(p), st.st_mtime_ns, st.st_size)
+    limits = current_paths()
+    return _load_cached(str(p), st.st_mtime_ns, st.st_size, limits.max_pdf_pages, limits.max_image_px)
 
 
 @lru_cache(maxsize=16)
-def _load_cached(path: str, _mtime: int, _size: int) -> Sheet:
+def _load_cached(path: str, _mtime: int, _size: int, max_pages: int | None = None, max_px: int | None = None) -> Sheet:
     p = Path(path)
     data = p.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
@@ -283,17 +289,23 @@ def _load_cached(path: str, _mtime: int, _size: int) -> Sheet:
     if ext in IMAGE_EXTENSIONS:
         with Image.open(p) as im:
             w, h = im.size
+        if max_px and w * h > max_px:
+            raise ValueError(f"{p.name} is {w} × {h} pixels, over the {max_px / 1e6:g} million this server reads: "
+                             "scan or export it at a lower resolution (200 dpi is plenty for reading)")
         return Sheet(p, "image", digest, [Page(1, float(w), float(h), "px")])
     if ext != ".pdf":
         raise ValueError(f"Unsupported drawing type '{ext}'. Supported: PDF and images ({', '.join(sorted(IMAGE_EXTENSIONS))})")
-    return Sheet(p, "pdf", digest, _load_pdf(p))
+    return Sheet(p, "pdf", digest, _load_pdf(p, max_pages))
 
 
-def _load_pdf(path: Path) -> list[Page]:
+def _load_pdf(path: Path, max_pages: int | None = None) -> list[Page]:
     pages = []
     with open(path, "rb") as fh:
         rsrc = PDFResourceManager()
-        for i, pdfpage in enumerate(PDFPage.get_pages(fh), start=1):
+        found = list(itertools.islice(PDFPage.get_pages(fh), max_pages + 1 if max_pages else None))  # pages, not parsed yet
+        if max_pages and len(found) > max_pages:
+            raise ValueError(f"{path.name} has more than {max_pages} pages, the most this server reads: split it")
+        for i, pdfpage in enumerate(found, start=1):
             rec = _Recorder(rsrc)
             PDFPageInterpreter(rsrc, rec).process_page(pdfpage)
             pages.append(rec.build_page(i, int(pdfpage.rotate or 0) % 360))
