@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import time
 
@@ -44,6 +45,21 @@ def text(res):
     return next(b.text for b in res.content if b.type == "text")
 
 
+def locked_down(resp):
+    """Every response: no type sniffing, no framing. A page: a CSP that allows its own script and stylesheet by
+    hash and nothing else, so no inline attribute the CSP would block may be left in it."""
+    assert resp.headers["x-content-type-options"] == "nosniff" and resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["strict-transport-security"]                  # the public URL is https
+    if resp.headers["content-type"].startswith("text/html"):
+        csp = resp.headers["content-security-policy"]
+        assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp and "unsafe" not in csp
+        blocks = re.findall(r"<(script|style)>(.*?)</\1>", resp.text, re.S)
+        assert {tag for tag, _ in blocks} == {"script", "style"}
+        for _, body in blocks:
+            assert pages._sha256(body) in csp
+        assert not re.search(r"""\s(?:style|on[a-z]+)=["']""", resp.text)
+
+
 def test_paths_stay_in_workspaces(hosting, tmp_path):
     ws = hosting.new_workspace()
     (hosting.data / ws / "a.pdf").write_bytes(b"%PDF")
@@ -80,6 +96,7 @@ def test_upload_and_download(hosting, srv, drawings):
     with TestClient(srv.streamable_http_app(host="0.0.0.0")) as web:
         home = web.get("/")
         assert home.status_code == 200 and f"{URL}/mcp" in home.text
+        locked_down(home)
         assert web.get("/health").json() == {"ok": True}
         r = web.post("/w", follow_redirects=False)
         assert r.status_code == 303
@@ -88,7 +105,9 @@ def test_upload_and_download(hosting, srv, drawings):
 
         r = web.put(f"/w/{ws}/files/mounting%20plate.pdf", content=pdf)
         assert r.status_code == 200 and r.json()["path"] == f"{ws}/mounting plate.pdf"
-        assert web.put(f"/w/{ws}/files/run.sh", content=b"x").status_code == 415
+        refused = web.put(f"/w/{ws}/files/run.sh", content=b"x")
+        assert refused.status_code == 415
+        locked_down(refused)
         assert web.put(f"/w/{ws}/files/%2E%2E%2Fx.pdf", content=b"x").status_code in (200, 404)  # stored flat if at all
         assert not (hosting.data / "x.pdf").exists()
         assert web.put("/w/" + "A" * 22 + "/files/a.pdf", content=b"x").status_code == 404
@@ -99,8 +118,12 @@ def test_upload_and_download(hosting, srv, drawings):
         page = web.get(f"/w/{ws}")
         assert "mounting plate.pdf" in page.text and f"{ws}/mounting plate.pdf" in page.text
         assert page.headers["referrer-policy"] == "no-referrer"
+        locked_down(page)
         got = web.get(f"/files/{ws}/mounting%20plate.pdf")
         assert got.status_code == 200 and got.content == pdf
+        locked_down(got)
+        assert got.headers["content-security-policy"] == hosted.FILE_CSP
+        assert got.headers["content-disposition"].startswith("attachment")
         for bad in ("/files/../secret", f"/files/{ws}/missing.pdf", "/files/" + "A" * 22 + "/a.pdf"):
             assert web.get(bad).status_code == 404
 

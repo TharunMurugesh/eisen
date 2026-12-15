@@ -3,10 +3,16 @@
 Self-contained HTML: no external fonts, scripts or styles. The look borrows from a technical drawing: a faint grid,
 monospace labels like dimension text, one teal accent. Without JavaScript every connection guide is shown; with it,
 the dropdown shows one at a time.
+
+Each page's Content-Security-Policy allows only its own stylesheet and script, by their SHA-256 hashes: no inline
+style or event-handler attributes, no other origin. A string that ever slipped through the escaping into a page could
+then add markup, but not run script.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 from pathlib import Path
 from urllib.parse import quote
@@ -55,6 +61,7 @@ background:var(--accent);color:var(--accent-ink);cursor:pointer;text-decoration:
 .btn.plain,button.plain{background:var(--card);color:var(--ink);border-color:var(--line)}
 .link{font-weight:500;text-decoration:none}.link:hover{text-decoration:underline}
 button.danger{background:transparent;color:var(--danger);border-color:var(--danger)}
+.hero.compact{padding-bottom:1rem}.hero.compact h1{font-size:clamp(2rem,5vw,2.8rem)}h3.spaced{margin-top:2.2rem}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1.25rem 1.4rem;box-shadow:var(--shadow)}
 .card p{margin:.3rem 0}
@@ -86,7 +93,12 @@ for (const b of document.querySelectorAll('.copy')) b.onclick = () => {
 };"""
 
 
+def _sha256(text: str) -> str:
+    return "'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'"
+
+
 def page(title: str, body: str, script: str = "") -> HTMLResponse:
+    js = _COPY_JS + script
     doc = (f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
            f"<meta name='robots' content='noindex'><title>{html.escape(title)}</title>"
            f"<style>{STYLE}</style></head><body>"
@@ -98,8 +110,10 @@ def page(title: str, body: str, script: str = "") -> HTMLResponse:
            f"<a href='{REPO}/blob/master/LICENSE'>Apache-2.0</a>.</span>"
            f"<span><a href='{REPO}'>Source</a> · <a href='{REPO}#readme'>README</a> · <a href='{REPO}/tree/master/docs'>Design docs</a> · "
            f"<a href='{REPO}/issues'>Report a problem</a></span></div></footer>"
-           f"<script>{_COPY_JS}{script}</script></body></html>")
-    return HTMLResponse(doc, headers={"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
+           f"<script>{js}</script></body></html>")
+    csp = (f"default-src 'none'; script-src {_sha256(js)}; style-src {_sha256(STYLE)}; img-src 'self'; connect-src 'self'; "
+           "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    return HTMLResponse(doc, headers={"Content-Security-Policy": csp, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
 
 
 def _code(text: str) -> str:
@@ -294,19 +308,21 @@ async function send(files){{
 document.getElementById('pick').onchange=e=>send(e.target.files);
 drop.ondragover=e=>{{e.preventDefault();drop.classList.add('on')}};
 drop.ondragleave=()=>drop.classList.remove('on');
-drop.ondrop=e=>{{e.preventDefault();drop.classList.remove('on');send(e.dataTransfer.files)}};"""
+drop.ondrop=e=>{{e.preventDefault();drop.classList.remove('on');send(e.dataTransfer.files)}};
+document.getElementById('refresh').onclick=()=>location.reload();
+document.getElementById('delete').onsubmit=e=>{{if(!confirm('Delete this workspace and every file in it?'))e.preventDefault()}};"""
     return page(f"Eisen workspace {ws[:6]}…", f"""
-<div class='hero' style='padding-bottom:1rem'><p class='eyebrow'>Workspace</p><h1 style='font-size:clamp(2rem,5vw,2.8rem)'>Your drawings</h1></div>
+<div class='hero compact'><p class='eyebrow'>Workspace</p><h1>Your drawings</h1></div>
 <p class="muted">Bookmark this page: it is the only way back to these files. They are kept for up to {keep_days:g} days after their last use,
 and can disappear sooner if the server sleeps or restarts.</p>
 <div class="drop" id="drop"><p>Drop PDFs or images here</p>
 <input type="file" id="pick" multiple accept="{','.join(sorted(DRAWING_EXTENSIONS))}"><p id="status" class="muted"></p></div>
 <div class="cards">
 <div class="card"><h3>Drawings</h3><ul>{files}</ul></div>
-<div class="card"><h3>Exported files</h3><ul>{made}</ul><button class="plain" onclick="location.reload()">Refresh</button></div>
+<div class="card"><h3>Exported files</h3><ul>{made}</ul><button type="button" class="plain" id="refresh">Refresh</button></div>
 </div>
-<h3 style="margin-top:2.2rem">Tell your assistant</h3>
+<h3 class="spaced">Tell your assistant</h3>
 <div class="copyable"><pre>{html.escape(tell)}</pre><button type="button" class="copy plain">Copy</button></div>
 <p class="muted">Not connected yet? <a href="/#connect">Set up your model</a> with <code>{html.escape(base)}/mcp</code>.</p>
-<form method="post" action="/w/{ws}/delete" onsubmit="return confirm('Delete this workspace and every file in it?')">
+<form method="post" action="/w/{ws}/delete" id="delete">
 <button class="danger">Delete workspace</button></form>""", upload_js)

@@ -12,6 +12,7 @@ A hosted server can't see the files on the user's computer or phone, and the fil
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import secrets
@@ -166,22 +167,43 @@ def _base(h: Hosting, request: Request) -> str:
     return h.public_url or str(request.base_url).rstrip("/")
 
 
+# Sent with every response of these routes. Pages add their own Content-Security-Policy (see pages.py).
+SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
+# A downloaded file never runs as a page, even if a browser were to show it rather than save it.
+FILE_CSP = "default-src 'none'; sandbox"
+
+
 def register(server, h: Hosting) -> None:
     """Add the web pages and the upload and download routes to a hosted MCP server."""
+    headers = dict(SECURITY_HEADERS)
+    if h.public_url.startswith("https://"):
+        headers["Strict-Transport-Security"] = "max-age=31536000"
 
-    @server.custom_route("/", methods=["GET"])
+    def route(path: str, methods: list[str]):
+        def deco(fn):
+            @functools.wraps(fn)
+            async def with_headers(request: Request) -> Response:
+                resp = await fn(request)
+                for k, v in headers.items():
+                    resp.headers.setdefault(k, v)
+                return resp
+            server.custom_route(path, methods=methods)(with_headers)
+            return fn
+        return deco
+
+    @route("/", methods=["GET"])
     async def home(request: Request) -> Response:
         return pages.home(_base(h, request), h.keep_days)
 
-    @server.custom_route("/health", methods=["GET"])
+    @route("/health", methods=["GET"])
     async def health(request: Request) -> Response:
         return JSONResponse({"ok": True})
 
-    @server.custom_route("/w", methods=["POST"])
+    @route("/w", methods=["POST"])
     async def create(request: Request) -> Response:
         return RedirectResponse(f"/w/{h.new_workspace()}", status_code=303)
 
-    @server.custom_route("/w/{ws}", methods=["GET"])
+    @route("/w/{ws}", methods=["GET"])
     async def workspace(request: Request) -> Response:
         ws = request.path_params["ws"]
         d = h.workspace(ws)
@@ -190,7 +212,7 @@ def register(server, h: Hosting) -> None:
         os.utime(d)
         return pages.workspace(ws, d, _base(h, request), h.keep_days, h.max_file_mb)
 
-    @server.custom_route("/w/{ws}/files/{name}", methods=["PUT"])
+    @route("/w/{ws}/files/{name}", methods=["PUT"])
     async def upload(request: Request) -> Response:
         d = h.workspace(request.path_params["ws"])
         if d is None:
@@ -213,14 +235,14 @@ def register(server, h: Hosting) -> None:
         os.utime(d)
         return JSONResponse({"path": f"{d.name}/{name}", "bytes": len(body)})
 
-    @server.custom_route("/w/{ws}/delete", methods=["POST"])
+    @route("/w/{ws}/delete", methods=["POST"])
     async def delete(request: Request) -> Response:
         d = h.workspace(request.path_params["ws"])
         if d is not None:
             shutil.rmtree(d, ignore_errors=True)
         return RedirectResponse("/", status_code=303)
 
-    @server.custom_route("/files/{path:path}", methods=["GET"])
+    @route("/files/{path:path}", methods=["GET"])
     async def download(request: Request) -> Response:
         try:
             p = h.resolve(request.path_params["path"])
@@ -228,4 +250,5 @@ def register(server, h: Hosting) -> None:
             return PlainTextResponse("Not found", status_code=404)
         if not p.is_file() or p.name.startswith("."):
             return PlainTextResponse("Not found", status_code=404)
-        return FileResponse(p, filename=p.name, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
+        return FileResponse(p, filename=p.name, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex",
+                                                         "Content-Security-Policy": FILE_CSP})
