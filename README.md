@@ -342,6 +342,10 @@ The free instance has 512 MB of memory and 0.1 CPU, so large sheets take a while
 15 minutes without traffic and the next request wakes it, which takes about a minute. **Its disk is
 wiped on every sleep, restart and deploy**, workspaces included: download what you export right away.
 
+Don't keep it awake with an uptime pinger. A Render workspace gets 750 free instance hours a month
+for all its free services together, and running out suspends every one of them until the month ends.
+To keep the server awake, and its files, use a paid instance with a persistent disk.
+
 ## Where drawings go
 
 | Setup | What leaves the machine |
