@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import copy
 import json
+import logging
 import os
 import sys
 from dataclasses import dataclass, field
@@ -168,14 +169,16 @@ def _short(args: dict) -> str:
 
 
 async def run(a) -> int:
-    llm = LLM(base_url=a.base_url, model=a.model, api_key=a.api_key, temperature=a.temperature)
+    llm = LLM(base_url=a.base_url, model=a.model, api_key=a.api_key, temperature=a.temperature, timeout=a.timeout)
+    for noisy in ("httpx2", "httpcore2", "httpx", "httpcore"):  # one INFO line per request otherwise
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     if a.mcp_url:
         target = a.mcp_url
     else:
         from .server import quiet_logging, server
         quiet_logging()
         target = server
-    async with Client(target, read_timeout_seconds=600) as client:
+    async with Client(target, read_timeout_seconds=max(600.0, a.timeout)) as client:
         agent = Agent(llm, client, images=not a.no_images, keep_images=a.keep_images, max_steps=a.max_steps,
                       inline=a.inline_refs)
         await agent.start()
@@ -211,6 +214,8 @@ def main(argv: list[str] | None = None):
     ap.add_argument("--keep-images", type=int, default=3, help="images kept in the conversation (default 3)")
     ap.add_argument("--max-steps", type=int, default=80, help="model turns per message (default 80)")
     ap.add_argument("--once", action="store_true", help="answer the first message and exit")
+    ap.add_argument("--timeout", type=float, default=600.0,
+                    help="seconds to wait for one model turn (default 600); slow local models may need more")
     a = ap.parse_args(argv)
     if not a.model:
         ap.error("give --model or set EISEN_LLM_MODEL (for example qwen3-vl:8b in Ollama)")
@@ -218,9 +223,34 @@ def main(argv: list[str] | None = None):
         sys.exit(asyncio.run(run(a)))
     except KeyboardInterrupt:
         sys.exit(130)
-    except (RuntimeError, httpx2.HTTPError) as e:
-        print(f"eisen-agent: {e}", file=sys.stderr)
+    except (RuntimeError, httpx2.HTTPError, BaseExceptionGroup) as e:
+        msg = explain(e, a.base_url, a.timeout)
+        if msg is None:
+            raise
+        print(f"eisen-agent: {msg}", file=sys.stderr)
         sys.exit(1)
+
+
+def _leaves(exc: BaseException):
+    if isinstance(exc, BaseExceptionGroup):
+        for sub in exc.exceptions:
+            yield from _leaves(sub)
+    else:
+        yield exc
+
+
+def explain(exc: BaseException, base_url: str, timeout: float) -> str | None:
+    """A one-line message for the errors a user can act on; None for anything else (a bug: show the traceback).
+    Errors raised inside the MCP client arrive wrapped in exception groups."""
+    for e in _leaves(exc):
+        if isinstance(e, httpx2.TimeoutException):
+            return (f"the model did not answer within {timeout:g} s. A slow local model may need --timeout, "
+                    "a smaller model, fewer images (--keep-images 1) or a GPU that holds the whole model.")
+        if isinstance(e, httpx2.ConnectError):
+            return f"can't reach {base_url}: is the model server running, and does the URL end in /v1?"
+        if isinstance(e, (RuntimeError, httpx2.HTTPError)):
+            return str(e)
+    return None
 
 
 if __name__ == "__main__":

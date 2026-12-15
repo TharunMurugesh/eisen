@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx2
 from mcp import Client
 
-from eisen.agent import LLM, Agent, inline_refs
+from eisen.agent import LLM, Agent, explain, inline_refs
 from eisen.server import server
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,3 +125,11 @@ def test_http_server(drawings):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def test_errors_are_explained_even_inside_exception_groups():
+    """The MCP client wraps errors in exception groups; the user must still get one clear line."""
+    wrapped = BaseExceptionGroup("tg", [BaseExceptionGroup("tg", [httpx2.ReadTimeout("timed out")])])
+    assert "did not answer within 600 s" in explain(wrapped, "http://x/v1", 600)
+    assert "can't reach http://x/v1" in explain(httpx2.ConnectError("refused"), "http://x/v1", 600)
+    assert explain(BaseExceptionGroup("tg", [ValueError("bug")]), "http://x/v1", 600) is None
