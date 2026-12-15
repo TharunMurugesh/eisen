@@ -332,8 +332,11 @@ redeploys on every push. Set it up once, in the Render dashboard:
    (the address is shown on the service's page). A connector added on claude.ai also shows up in the
    desktop app and the phone app.
 
-A push is live about 10 minutes later (tests, then Render's build). Connected apps see new tools and
-instructions in their next conversation.
+A push is live about 10 minutes later (tests, then Render's build). The workflow then waits until the
+server's `/version` reports the pushed commit and checks it with
+[`scripts/smoke_test.py`](scripts/smoke_test.py), which exports a small part through a real MCP client:
+a deploy that breaks the server turns the run red. Connected apps see new tools and instructions in
+their next conversation.
 
 The free instance has 512 MB of memory and 0.1 CPU, so large sheets take a while. It sleeps after
 15 minutes without traffic and the next request wakes it, which takes about a minute. **Its disk is

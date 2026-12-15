@@ -32,7 +32,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 
-from . import pages, sheet
+from . import __version__, pages, sheet
 from .pages import OUT_FOLDER
 from .sheet import DRAWING_EXTENSIONS
 
@@ -300,6 +300,12 @@ def register(server, h: Hosting) -> None:
     @route("/health", methods=["GET"])
     async def health(request: Request) -> Response:
         return JSONResponse({"ok": True})
+
+    @route("/version", methods=["GET"])
+    async def version(request: Request) -> Response:
+        """What is running: after a deploy, CI waits until the commit here is the one it pushed (scripts/smoke_test.py)."""
+        commit = os.environ.get("EISEN_COMMIT") or os.environ.get("RENDER_GIT_COMMIT") or None
+        return JSONResponse({"version": __version__, "commit": commit}, headers={"Cache-Control": "no-store"})
 
     @route("/w", methods=["POST"])
     async def create(request: Request) -> Response:

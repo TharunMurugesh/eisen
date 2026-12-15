@@ -96,9 +96,11 @@ def test_workspaces_expire(hosting):
     assert (hosting.data / new).is_dir()
 
 
-def test_upload_and_download(hosting, srv, drawings):
+def test_upload_and_download(hosting, srv, drawings, monkeypatch):
     pdf = drawings["mounting_plate"][0].read_bytes()
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "abc123")
     with TestClient(srv.streamable_http_app(host="0.0.0.0")) as web:
+        assert web.get("/version").json()["commit"] == "abc123"
         home = web.get("/")
         assert home.status_code == 200 and f"{URL}/mcp" in home.text
         locked_down(home)
