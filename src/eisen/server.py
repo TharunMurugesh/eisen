@@ -571,14 +571,17 @@ def _with_files(result: str) -> CallToolResult:
     """A result of a tool that wrote files, with their text under _meta for the download view. MCP Apps keeps _meta
     out of the model's context and hands the whole result to the view, so the buttons need nothing more from the
     server, whose disk may be wiped by the time the user clicks. Up to EMBED_MAX in all; the view asks read_export
-    for the rest."""
+    for the rest, and for a file that can't be read here: the copy is a convenience, so it never fails the export."""
     files, room = {}, EMBED_MAX
     for url in _download_links(json.loads(result)):
-        p = resolve_path(url)
-        size = p.stat().st_size
-        if size <= room:
-            files[url] = p.read_text(encoding="utf-8", errors="replace")
-            room -= size
+        try:
+            p = resolve_path(url)
+            size = p.stat().st_size
+            if size <= room:
+                files[url] = p.read_text(encoding="utf-8", errors="replace")
+                room -= size
+        except (OSError, ValueError):
+            continue
     return CallToolResult(content=[TextContent(type="text", text=result)],
                           _meta={download_view.FILES_META: files} if files else None)
 

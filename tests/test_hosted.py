@@ -15,7 +15,7 @@ from PIL import Image
 from starlette.testclient import TestClient
 
 from eisen import download_view, hosted, pages, sheet
-from eisen.server import INSTRUCTIONS, _bind, create_server, server
+from eisen.server import EMBED_MAX, INSTRUCTIONS, _bind, _with_files, create_server, server
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -331,3 +331,17 @@ def test_a_hosted_server_refuses_drawings_too_large_to_read(tmp_path):
         with pytest.raises(ValueError, match="200 × 100 pixels"):
             sheet.load_sheet(f"{ws}/big.png")
     assert len(sheet.load_sheet(h.data / ws / "two.pdf").pages) == 2     # locally there is no such limit
+
+
+def test_files_that_cant_come_along_are_left_to_the_view(hosting):
+    """Too large, or gone already: the result goes out without them, never as an error."""
+    ws = hosting.new_workspace()
+    out = hosting.data / ws / "eisen_out"
+    out.mkdir()
+    (out / "big.dxf").write_text("x" * (EMBED_MAX + 1))
+    (out / "small.csv").write_text("a,b\n")
+    links = {k: f"{URL}/files/{ws}/eisen_out/{n}" for k, n in (("big", "big.dxf"), ("small", "small.csv"), ("gone", "gone.md"))}
+    with sheet.using_paths(hosting):
+        res = _with_files(json.dumps({"downloads": links}))
+    assert json.loads(text(res))["downloads"] == links
+    assert res.meta[download_view.FILES_META] == {links["small"]: "a,b\n"}
