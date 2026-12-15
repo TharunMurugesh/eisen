@@ -14,12 +14,16 @@ import math
 import os
 import sys
 from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from PIL import Image as PILImage
 from PIL import ImageDraw, ImageFont
 
+from mcp.server.apps import Apps, ResourceCsp
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -28,7 +32,7 @@ from .dxf import PROFILES, dxf_filename, write_dxf
 from .geometry import part_contours, to_sheet_fn
 from .report import part_report_md, write_job_csv
 from .schema import Part, PartInfo
-from . import download_view, hosted
+from . import download_view, hosted, sheet
 from .sheet import DRAWING_EXTENSIONS, Arc, Line, Render, load_sheet, render, resolve_path, sheet_format, show_path, width_histogram
 from .placement import find_view, scale_ratio_text
 from .units import mm_per_unit, scale_hints, unit_hints
@@ -67,24 +71,25 @@ then write_job_file with the exported .mdf.json files.
 Sheet coordinates: origin at the sheet's lower-left corner, y up; millimetres for PDFs, pixels for images.
 """
 
-server = MCPServer(name="eisen", title="Eisen drawing reader", instructions=INSTRUCTIONS, version=__version__)
+@dataclass(frozen=True)
+class _Spec:
+    fn: Callable[..., Any]
+    hosted_only: bool = False       # only a hosted server has it
+    shows_downloads: bool = False   # hosted: the download view shows the files it wrote
+    app_only: bool = False          # hosted: the download view calls it; the model doesn't see it
 
 
-def _tool(**kwargs):
-    """Register a tool whose expected failures reach the model. The SDK shows the model only "Error executing
-    tool" for any exception but ToolError, so a missing file, a bad region or an unknown part_ref would leave
-    it guessing: those raise ValueError or OSError, passed on here as ToolError. The function itself stays
-    callable from Python with its own exceptions."""
+# The tools, in the order clients list them. Each is a plain function, callable from Python with its own exceptions;
+# create_server registers it on every server it builds.
+_TOOLS: list[_Spec] = []
+
+
+def _tool(**flags: bool):
     def deco(fn):
-        @functools.wraps(fn)
-        def wrapped(*a, **kw):
-            try:
-                return fn(*a, **kw)
-            except (ValueError, OSError) as e:
-                raise ToolError(str(e)) from e
-        server.tool(**kwargs)(wrapped)
+        _TOOLS.append(_Spec(fn, **flags))
         return fn
     return deco
+
 
 log = logging.getLogger("eisen")
 
@@ -196,7 +201,7 @@ def _source_sheet(part: Part):
 
 # ---- tools --------------------------------------------------------------------------------------------
 
-@_tool(structured_output=False)
+@_tool()
 def list_drawings(folder: str, recursive: bool = False) -> str:
     """List the drawings (PDF and images) in a folder, for batch work."""
     root = resolve_path(folder)
@@ -208,7 +213,7 @@ def list_drawings(folder: str, recursive: bool = False) -> str:
     return json.dumps({"folder": show_path(root), "count": len(out), "drawings": out}, indent=1)
 
 
-@_tool(structured_output=False)
+@_tool()
 def open_drawing(path: str) -> list:
     """Open a drawing: sheet size and format, primitive counts per page, line widths, unit and scale hints, and an overview image of page 1."""
     sheet = load_sheet(path)
@@ -257,7 +262,7 @@ def open_drawing(path: str) -> list:
     return [json.dumps(summary, indent=1, ensure_ascii=False), _png(_draw_grid(rd.image, rd, sheet.pages[0].units))]
 
 
-@_tool(structured_output=False)
+@_tool()
 def view_region(path: str, page: int = 1, x0: float | None = None, y0: float | None = None, x1: float | None = None,
                 y1: float | None = None, max_px: int = 1600, grid: bool = True) -> list:
     """Render part of a sheet as an image to read it closely. Region in sheet coordinates (origin lower-left, y up;
@@ -270,7 +275,7 @@ def view_region(path: str, page: int = 1, x0: float | None = None, y0: float | N
     return [info, _png(img)]
 
 
-@_tool(structured_output=False)
+@_tool()
 def get_text(path: str, page: int = 1, x0: float | None = None, y0: float | None = None, x1: float | None = None,
              y1: float | None = None, contains: str | None = None, limit: int = 300) -> str:
     """Text items from the PDF's text layer with ids (cite them as evidence text_id), centre position, angle and height.
@@ -294,7 +299,7 @@ def get_text(path: str, page: int = 1, x0: float | None = None, y0: float | None
     return "\n".join(lines)
 
 
-@_tool(structured_output=False)
+@_tool()
 def get_geometry(path: str, page: int = 1, x0: float | None = None, y0: float | None = None, x1: float | None = None,
                  y1: float | None = None, solid_only: bool = False, min_length: float = 0.0, min_width: float = 0.0,
                  limit: int = 300) -> str:
@@ -340,7 +345,7 @@ def get_geometry(path: str, page: int = 1, x0: float | None = None, y0: float | 
     return "\n".join(out)
 
 
-@_tool(structured_output=False)
+@_tool()
 def place_view(path: str, width: float, height: float, x0: float, y0: float, x1: float, y1: float, page: int = 1,
                units: str = "mm") -> str:
     """Find where a flat view sits on a vector drawing, for source.view. Give the outline's bounding box as printed
@@ -363,7 +368,7 @@ def place_view(path: str, width: float, height: float, x0: float, y0: float, x1:
     return json.dumps({"found": len(found), "best": found[0], "others": found[1:]}, indent=1)
 
 
-@_tool(structured_output=False)
+@_tool()
 def check_part(part: Part) -> str:
     """Check a reading: geometry (closed, inside, no overlaps, thin webs), every value's evidence against the printed text,
     mass against the printed mass, and the part against the drawn geometry (or ink, for images). Severity: block stops export,
@@ -374,7 +379,7 @@ def check_part(part: Part) -> str:
     return json.dumps(d, indent=1, ensure_ascii=False)
 
 
-@_tool(structured_output=False)
+@_tool()
 def overlay_part(part: Part | None = None, part_ref: str | None = None, max_px: int = 1600) -> list:
     """Draw the reading (red) over the drawing at source.view, with feature ids, to confirm it visually. Green cross: part origin.
     Give the part, or the part_ref check_part returned for it."""
@@ -411,21 +416,23 @@ def overlay_part(part: Part | None = None, part_ref: str | None = None, max_px: 
 
 
 def _default_out_dir(part: Part) -> Path:
+    h = hosted.current()
     env = os.environ.get("EISEN_OUT_DIR")
-    if env and hosted.HOSTING is None:
+    if env and h is None:
         return Path(env).expanduser().resolve()
     if part.source and part.source.file:
         return resolve_path(part.source.file).parent / "eisen_out"
-    if hosted.HOSTING is not None:        # read from a drawing the server never saw: the files go to a new workspace
-        return hosted.HOSTING.data / hosted.HOSTING.new_workspace() / "eisen_out"
+    if h is not None:        # read from a drawing the server never saw: the files go to a new workspace
+        return h.data / h.new_workspace() / "eisen_out"
     return Path.cwd() / "eisen_out"
 
 
 def _downloads(**files: Path) -> dict:
     """On a hosted server, the links the user downloads the written files from."""
-    if hosted.HOSTING is None:
+    h = hosted.current()
+    if h is None:
         return {}
-    return {"downloads": {k: hosted.HOSTING.url(p) for k, p in files.items()}}
+    return {"downloads": {k: h.url(p) for k, p in files.items()}}
 
 
 def _with_item(part: Part, item: PartInfo) -> Part:
@@ -467,7 +474,7 @@ def _export_one(part: Part, report, out_dir: str | None, profile: str) -> dict:
     }
 
 
-@_tool(structured_output=False)
+@_tool(shows_downloads=True)
 def export_dxf(part: Part | None = None, part_ref: str | None = None, out_dir: str | None = None, profile: str = "default",
                items: list[PartInfo] | None = None) -> str:
     """Write the nesting DXF (AutoCAD 2000 ASCII unless the profile says otherwise), the part as .mdf.json and a review report
@@ -494,7 +501,7 @@ def export_dxf(part: Part | None = None, part_ref: str | None = None, out_dir: s
     return json.dumps({"items": results, "note": "A person must approve each part before it is cut."}, indent=1, ensure_ascii=False)
 
 
-@_tool(structured_output=False)
+@_tool(shows_downloads=True)
 def write_job_file(part_files: list[str], out_path: str) -> str:
     """Write the nesting job file (CSV: part, material, thickness, quantity, DXF) from exported .mdf.json files,
     and group the parts by material and thickness."""
@@ -503,7 +510,6 @@ def write_job_file(part_files: list[str], out_path: str) -> str:
     return json.dumps(result, indent=1, ensure_ascii=False)
 
 
-@server.prompt()
 def read_drawing(path: str) -> str:
     """Read one drawing into a verified part and DXF."""
     return (f"Read the drawing at {path} with the eisen tools and produce a verified part and DXF. "
@@ -519,65 +525,81 @@ def quiet_logging():
         logging.getLogger(noisy).setLevel(logging.ERROR)
 
 
-def serve_hosted(data_dir: str | Path, public_url: str = "", keep_days: float = 7) -> hosted.Hosting:
-    """Make this server a hosted one: paths name files in upload workspaces under data_dir, the web pages for
-    uploading and downloading are added, and so are the new_workspace tool and its instructions."""
-    h = hosted.configure(data_dir, public_url, keep_days)
-    h.expire()
-    hosted.register(server)
-    if "new_workspace" not in {t.name for t in server._tool_manager.list_tools()}:
-        @_tool(structured_output=False)
-        def new_workspace() -> str:
-            """Start a workspace for the user's drawings and get its upload link. Give the user the link: they upload the
-            drawings there (from a computer or a phone), then list_drawings(workspace) gives their paths."""
-            hh = hosted.HOSTING
-            ws = hh.new_workspace()
-            return json.dumps({"workspace": ws, "upload_link": hh.page_url(ws),
-                               "next": "Send the user the upload link. When they say the drawings are there, call list_drawings with the workspace."})
-        server._lowlevel_server.instructions = INSTRUCTIONS + hosted.INSTRUCTIONS.format(url=h.public_url, days=h.keep_days)
-    _add_download_view()
-    return h
+@_tool(hosted_only=True)
+def new_workspace() -> str:
+    """Start a workspace for the user's drawings and get its upload link. Give the user the link: they upload the
+    drawings there (from a computer or a phone), then list_drawings(workspace) gives their paths."""
+    h = hosted.current()
+    if h is None:
+        raise ValueError("Workspaces exist only on a hosted server")
+    ws = h.new_workspace()
+    return json.dumps({"workspace": ws, "upload_link": h.page_url(ws),
+                       "next": "Send the user the upload link. When they say the drawings are there, call list_drawings with the workspace."})
 
 
-_SHOWS_DOWNLOADS = ("export_dxf", "write_job_file")
+@_tool(hosted_only=True, app_only=True)
+def read_export(path: str) -> str:
+    """The text of a file an export wrote, for the download view's buttons."""
+    p = resolve_path(path)
+    if not p.is_file() or p.suffix.lower() not in (".dxf", ".json", ".md", ".csv"):
+        raise ValueError(f"Not an exported file: {show_path(p)}")
+    if p.stat().st_size > 20_000_000:
+        raise ValueError(f"{p.name} is too large to send through the chat; use its download link")
+    return p.read_text(encoding="utf-8", errors="replace")
 
 
-def _add_download_view() -> None:
-    """Show the written files in the chat with download buttons (an MCP App), for hosts that render apps."""
-    from mcp.server.apps import Apps, ResourceCsp
-    if not getattr(server, "_eisen_download_view", False):
+# ---- servers ------------------------------------------------------------------------------------------
+
+def _bind(fn: Callable[..., Any], paths: sheet.Paths) -> Callable[..., Any]:
+    """fn as one server's tool. Its paths resolve that server's way, and its expected failures reach the model: the
+    SDK shows the model only "Error executing tool" for any exception but ToolError, so a missing file, a bad region
+    or an unknown part_ref would leave it guessing. Those raise ValueError or OSError, passed on as ToolError."""
+    @functools.wraps(fn)
+    def tool(*a, **kw):
+        with sheet.using_paths(paths):
+            try:
+                return fn(*a, **kw)
+            except (ValueError, OSError) as e:
+                raise ToolError(str(e)) from e
+    return tool
+
+
+def _ui(spec: _Spec) -> dict | None:
+    """The _meta that binds a tool to the download view (an MCP App)."""
+    if spec.app_only:
+        return {"ui": {"resourceUri": download_view.URI, "visibility": ["app"]}}
+    if spec.shows_downloads:
+        return {"ui": {"resourceUri": download_view.URI}}
+    return None
+
+
+def create_server(hosting: hosted.Hosting | None = None) -> MCPServer:
+    """An eisen MCP server. Local (no hosting): tools take any path on this machine. Hosted: paths name files in
+    upload workspaces and nothing else, and the server also gets the web pages, the hosted-only tools and their
+    instructions, and the download view, which shows the written files in the chat with download buttons. A server's
+    mode is fixed here, when it is built."""
+    instructions, extensions = INSTRUCTIONS, []
+    if hosting is not None:
+        instructions += hosted.INSTRUCTIONS.format(url=hosting.public_url, days=hosting.keep_days)
         apps = Apps()
         apps.add_html_resource(download_view.URI, download_view.HTML, name="Eisen downloads",
                                description="Download buttons for the files an export wrote",
                                csp=ResourceCsp(resource_domains=["https://unpkg.com"]), prefers_border=True)
-        server._apply_extension(apps)
-        server._eisen_download_view = True
-    for name in _SHOWS_DOWNLOADS:
-        tool = server._tool_manager.get_tool(name)
-        tool.meta = {**(tool.meta or {}), "ui": {"resourceUri": download_view.URI}}
-    if server._tool_manager.get_tool("read_export") is None:
-        @_tool(structured_output=False, meta={"ui": {"resourceUri": download_view.URI, "visibility": ["app"]}})
-        def read_export(path: str) -> str:
-            """The text of a file an export wrote, for the download view's buttons."""
-            p = resolve_path(path)
-            if not p.is_file() or p.suffix.lower() not in (".dxf", ".json", ".md", ".csv"):
-                raise ValueError(f"Not an exported file: {show_path(p)}")
-            if p.stat().st_size > 20_000_000:
-                raise ValueError(f"{p.name} is too large to send through the chat; use its download link")
-            return p.read_text(encoding="utf-8", errors="replace")
+        extensions.append(apps)
+    srv = MCPServer(name="eisen", title="Eisen drawing reader", instructions=instructions, version=__version__,
+                    extensions=extensions)
+    for spec in _TOOLS:
+        if spec.hosted_only and hosting is None:
+            continue
+        srv.add_tool(_bind(spec.fn, hosting or sheet.LOCAL), structured_output=False,
+                     meta=_ui(spec) if hosting is not None else None)
+    srv.prompt()(read_drawing)
+    if hosting is not None:
+        hosted.register(srv, hosting)
+    return srv
 
 
-def serve_local() -> None:
-    """Undo serve_hosted (the web routes stay, unused by stdio)."""
-    hosted.reset()
-    for name in ("new_workspace", "read_export"):
-        if server._tool_manager.get_tool(name) is not None:
-            server.remove_tool(name)
-    for name in _SHOWS_DOWNLOADS:
-        tool = server._tool_manager.get_tool(name)
-        if tool.meta:
-            tool.meta = {k: v for k, v in tool.meta.items() if k != "ui"} or None
-    server._lowlevel_server.instructions = INSTRUCTIONS
+server = create_server()   # the local server: stdio, and --http without --data
 
 
 def main(argv: list[str] | None = None):
@@ -595,16 +617,18 @@ def main(argv: list[str] | None = None):
                     help="delete a workspace this many days after its last use (default 7)")
     a = ap.parse_args(argv)
     quiet_logging()
+    srv = server
     if a.data:
         if not a.http:
             ap.error("--data needs --http: a hosted server is reached over HTTP")
-        h = serve_hosted(a.data, a.public_url, a.keep_days)
+        h = hosted.open_hosting(a.data, a.public_url, a.keep_days)
+        srv = create_server(h)
         print(f"eisen: hosted, workspaces in {h.data}, keeping them {h.keep_days:g} days after their last use", file=sys.stderr)
     if a.http:
         print(f"eisen MCP server at http://{a.host}:{a.port}/mcp", file=sys.stderr)
-        server.run("streamable-http", host=a.host, port=a.port)
+        srv.run("streamable-http", host=a.host, port=a.port)
     else:
-        server.run("stdio")
+        srv.run("stdio")
 
 
 if __name__ == "__main__":

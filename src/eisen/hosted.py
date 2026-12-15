@@ -113,9 +113,6 @@ class Hosting(sheet.Paths):
         return f"{self.public_url}/w/{ws}"
 
 
-HOSTING: Hosting | None = None
-
-
 def safe_filename(name: str) -> str:
     """A drawing's file name as stored: no folders, only plain characters, a drawing extension."""
     base = PurePosixPath(name.replace("\\", "/")).name
@@ -125,21 +122,19 @@ def safe_filename(name: str) -> str:
     return base
 
 
-def configure(data_dir: str | Path, public_url: str = "", keep_days: float = 7, max_file_mb: float = 30) -> Hosting:
-    """Serve from data_dir: paths resolve inside it from now on."""
-    global HOSTING
+def open_hosting(data_dir: str | Path, public_url: str = "", keep_days: float = 7, max_file_mb: float = 30) -> Hosting:
+    """Hosting from data_dir, made if missing, with the workspaces past keep_days deleted."""
     data = Path(data_dir).expanduser().resolve()
     data.mkdir(parents=True, exist_ok=True)
-    HOSTING = Hosting(data, public_url.rstrip("/"), keep_days, max_file_mb)
-    sheet.PATHS = HOSTING
-    return HOSTING
+    h = Hosting(data, public_url.rstrip("/"), keep_days, max_file_mb)
+    h.expire()
+    return h
 
 
-def reset() -> None:
-    """Back to local paths."""
-    global HOSTING
-    HOSTING = None
-    sheet.PATHS = sheet.Paths()
+def current() -> Hosting | None:
+    """The hosting of the server whose tool is running; None on a local server."""
+    p = sheet.current_paths()
+    return p if isinstance(p, Hosting) else None
 
 
 def public_url_from_env() -> str:
@@ -171,19 +166,12 @@ def _base(h: Hosting, request: Request) -> str:
     return h.public_url or str(request.base_url).rstrip("/")
 
 
-def register(server) -> None:
-    """Add the web pages, the upload and download routes and the new_workspace tool to the MCP server."""
-    if getattr(server, "_eisen_hosted", False):
-        return
-    server._eisen_hosted = True
-
-    def cfg() -> Hosting:
-        assert HOSTING is not None, "call hosted.configure first"
-        return HOSTING
+def register(server, h: Hosting) -> None:
+    """Add the web pages and the upload and download routes to a hosted MCP server."""
 
     @server.custom_route("/", methods=["GET"])
     async def home(request: Request) -> Response:
-        return pages.home(_base(cfg(), request), cfg().keep_days)
+        return pages.home(_base(h, request), h.keep_days)
 
     @server.custom_route("/health", methods=["GET"])
     async def health(request: Request) -> Response:
@@ -191,20 +179,19 @@ def register(server) -> None:
 
     @server.custom_route("/w", methods=["POST"])
     async def create(request: Request) -> Response:
-        return RedirectResponse(f"/w/{cfg().new_workspace()}", status_code=303)
+        return RedirectResponse(f"/w/{h.new_workspace()}", status_code=303)
 
     @server.custom_route("/w/{ws}", methods=["GET"])
     async def workspace(request: Request) -> Response:
         ws = request.path_params["ws"]
-        d = cfg().workspace(ws)
+        d = h.workspace(ws)
         if d is None:
             return pages.page("Eisen", "<h1>No such workspace</h1><p>It may have expired. <a href='/'>Start a new one</a>.</p>")
         os.utime(d)
-        return pages.workspace(ws, d, _base(cfg(), request), cfg().keep_days, cfg().max_file_mb)
+        return pages.workspace(ws, d, _base(h, request), h.keep_days, h.max_file_mb)
 
     @server.custom_route("/w/{ws}/files/{name}", methods=["PUT"])
     async def upload(request: Request) -> Response:
-        h = cfg()
         d = h.workspace(request.path_params["ws"])
         if d is None:
             return PlainTextResponse("No such workspace", status_code=404)
@@ -228,7 +215,7 @@ def register(server) -> None:
 
     @server.custom_route("/w/{ws}/delete", methods=["POST"])
     async def delete(request: Request) -> Response:
-        d = cfg().workspace(request.path_params["ws"])
+        d = h.workspace(request.path_params["ws"])
         if d is not None:
             shutil.rmtree(d, ignore_errors=True)
         return RedirectResponse("/", status_code=303)
@@ -236,7 +223,7 @@ def register(server) -> None:
     @server.custom_route("/files/{path:path}", methods=["GET"])
     async def download(request: Request) -> Response:
         try:
-            p = cfg().resolve(request.path_params["path"])
+            p = h.resolve(request.path_params["path"])
         except ValueError:
             return PlainTextResponse("Not found", status_code=404)
         if not p.is_file() or p.name.startswith("."):

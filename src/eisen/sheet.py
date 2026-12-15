@@ -13,6 +13,9 @@ from __future__ import annotations
 import hashlib
 import math
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from pathlib import Path
@@ -35,7 +38,7 @@ DRAWING_EXTENSIONS = IMAGE_EXTENSIONS | {".pdf"}
 
 class Paths:
     """How a path a caller gives maps to a file, and how a file is shown back. Locally, any path on this machine.
-    A hosted server (see hosted.py) replaces both: paths name files in upload workspaces, and nothing outside them."""
+    A hosted server (see hosted.py) has its own: paths name files in upload workspaces, and nothing outside them."""
 
     @staticmethod
     def resolve(path: str | Path) -> Path:
@@ -46,15 +49,33 @@ class Paths:
         return str(path)
 
 
-PATHS = Paths()
+LOCAL = Paths()
+
+# The path rules of the server whose tool is running. A context variable, not a module global, so that a local and
+# a hosted server can live in one process (the tests have both) without one changing what the other's paths mean.
+_PATHS: ContextVar[Paths] = ContextVar("eisen_paths", default=LOCAL)
+
+
+def current_paths() -> Paths:
+    return _PATHS.get()
+
+
+@contextmanager
+def using_paths(paths: Paths) -> Iterator[Paths]:
+    """Resolve and show paths with these rules until the block ends."""
+    token = _PATHS.set(paths)
+    try:
+        yield paths
+    finally:
+        _PATHS.reset(token)
 
 
 def resolve_path(path: str | Path) -> Path:
-    return PATHS.resolve(path)
+    return _PATHS.get().resolve(path)
 
 
 def show_path(path: str | Path) -> str:
-    return PATHS.show(path)
+    return _PATHS.get().show(path)
 
 _PDFIUM_LOCK = threading.Lock()  # PDFium is not thread-safe
 
