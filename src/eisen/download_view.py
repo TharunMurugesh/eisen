@@ -1,12 +1,38 @@
 """The download view a hosted server shows in the chat under export_dxf and write_job_file (an MCP App).
 
-claude.ai and other MCP App hosts render it in a sandboxed frame. It reads the tool result's download links,
-fetches each file's text through the app-only tool read_export, and saves it with the host's downloadFile,
-which puts a real download in the chat. Hosts without downloads get the links to open instead.
+claude.ai and other MCP App hosts render it in a sandboxed frame. It reads the tool result's download links and
+saves each file with the host's downloadFile, which puts a real download in the chat. The files' text comes in the
+result itself, under _meta (FILES_META): by the time the user clicks, the server may have slept and lost them. A file
+too large to come along is fetched through the app-only tool read_export. Hosts without downloads get the links
+to open instead.
+
+The ext-apps library the view runs on is vendored (vendor/ext-apps) and inlined: the view needs no CDN.
 """
 
+import re
+from pathlib import Path
+
 URI = "ui://eisen/downloads.html"
-EXT_APPS = "https://unpkg.com/@modelcontextprotocol/ext-apps@1.7.5/dist/src/app-with-deps.js"
+FILES_META = "eisen/files"           # in a result's _meta: {download link: file text}
+
+_EXT_APPS = Path(__file__).parent / "vendor" / "ext-apps" / "app-with-deps.js"
+
+
+def _ext_apps() -> str:
+    """The vendored ext-apps bundle as a statement for the view's inline module: `const App = ...`. The bundle runs
+    in a function of its own, so its minified names can't clash with the view's, and its closing export list
+    becomes that function's return value."""
+    js = _EXT_APPS.read_text(encoding="utf-8")
+    m = re.search(r"export\s*\{([^}]*)\}\s*;?\s*$", js)
+    if not m:
+        raise RuntimeError(f"{_EXT_APPS}: no export list at the end; the bundle's shape changed")
+    exports = {}
+    for item in m.group(1).split(","):
+        local, _, public = item.strip().partition(" as ")
+        exports[public or local] = local
+    if "</script" in js.lower() or "<!--" in js:
+        raise RuntimeError(f"{_EXT_APPS}: holds text that would end an inline script")
+    return f"const App = (() => {{\n{js[:m.start()]}\nreturn {exports['App']};\n}})();\n"
 
 HTML = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -28,14 +54,14 @@ button:disabled{opacity:.6;cursor:default}
 </style></head>
 <body><div id="root"><p class="muted">Preparing the files…</p></div><p id="status" class="muted"></p>
 <script type="module">
-import { App } from "__EXT_APPS__";
-
+__EXT_APPS__
 const app = new App({ name: "Eisen downloads", version: "1.0.0" });
 const root = document.getElementById("root"), status = document.getElementById("status");
 const KIND = { dxf: ["DXF for nesting", "application/dxf"], json: ["Part description", "application/json"],
                md: ["Review report", "text/markdown"], csv: ["Nesting job list", "text/csv"] };
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const nameOf = url => decodeURIComponent(url.split("/").pop());
+let embedded = {};
 const kindOf = name => KIND[name.split(".").pop().toLowerCase()] || ["File", "text/plain"];
 
 function collect(obj, out) {
@@ -46,10 +72,13 @@ function collect(obj, out) {
 }
 
 async function fileOf(url) {
-  const r = await app.callServerTool({ name: "read_export", arguments: { path: url } });
-  const text = (r.content || []).find(c => c.type === "text")?.text ?? "";
-  if (r.isError) throw new Error(text || "the server couldn't read " + nameOf(url));
   const name = nameOf(url);
+  let text = embedded[url];
+  if (typeof text !== "string") {        // too large to come with the result: ask the server
+    const r = await app.callServerTool({ name: "read_export", arguments: { path: url } });
+    text = (r.content || []).find(c => c.type === "text")?.text ?? "";
+    if (r.isError) throw new Error(text || "the server couldn't read " + name);
+  }
   return { type: "resource", resource: { uri: "file:///" + name, mimeType: kindOf(name)[1], text } };
 }
 
@@ -70,6 +99,7 @@ async function save(urls, button) {
 }
 
 function show(result) {
+  embedded = (result._meta || {})["__FILES_META__"] || {};
   const text = (result.content || []).find(c => c.type === "text")?.text;
   let data = null;
   try { data = JSON.parse(text); } catch { }
@@ -101,4 +131,4 @@ function show(result) {
 app.ontoolresult = show;
 await app.connect();
 </script></body></html>
-""".replace("__EXT_APPS__", EXT_APPS)
+""".replace("__FILES_META__", FILES_META).replace("__EXT_APPS__", _ext_apps())

@@ -170,8 +170,10 @@ def test_tools_on_a_hosted_server(hosting, srv, drawings, mp_reading):
     assert job["downloads"]["job"] == f"{URL}/files/{ws}/eisen_out/job.csv"
 
 
-def test_hosting_leaves_the_local_server_alone(srv, tmp_path):
+def test_hosting_leaves_the_local_server_alone(srv, tmp_path, mp_reading):
     """A hosted server is built as one; building it changes nothing about the local server in the same process."""
+    res = call(server, "export_dxf", {"part": mp_reading, "out_dir": str(tmp_path / "out")})
+    assert not res.is_error and download_view.FILES_META not in (res.meta or {}) and "downloads" not in json.loads(text(res))
     tools, instructions = listing(server)
     assert "new_workspace" not in tools and "read_export" not in tools
     assert not (tools["export_dxf"].meta or {}).get("ui")
@@ -219,15 +221,24 @@ def test_download_view(hosting, srv, mp_reading, drawings):
     assert tools["read_export"].meta["ui"]["visibility"] == ["app"]
     page = res.contents[0]
     assert page.mime_type == "text/html;profile=mcp-app" and "downloadFile" in page.text
-    assert page.meta["ui"]["csp"]["resourceDomains"] == ["https://unpkg.com"]
+    assert "csp" not in page.meta["ui"] and "unpkg" not in page.text and "import " not in page.text.split("const App")[0]
 
     ws = hosting.new_workspace()
     shutil.copy(drawings["mounting_plate"][0], hosting.data / ws / "plate.pdf")
     mp_reading["source"]["file"] = f"{ws}/plate.pdf"
-    out = json.loads(text(call(srv, "export_dxf", {"part": mp_reading})))
-    dxf = call(srv, "read_export", {"path": out["downloads"]["dxf"]})
-    assert not dxf.is_error and text(dxf).startswith("  0\nSECTION")
+    res = call(srv, "export_dxf", {"part": mp_reading})
+    out = json.loads(text(res))
+    files = res.meta[download_view.FILES_META]          # the files come with the result: no second trip to the server
+    assert set(files) == set(out["downloads"].values())
+    assert files[out["downloads"]["dxf"]] == (hosting.data / out["dxf"]).read_text()
+    assert files[out["downloads"]["dxf"]].startswith("  0\nSECTION")
+
+    dxf = call(srv, "read_export", {"path": out["downloads"]["dxf"]})   # what the view falls back on for large files
+    assert not dxf.is_error and text(dxf) == files[out["downloads"]["dxf"]]
     assert call(srv, "read_export", {"path": f"{ws}/plate.pdf"}).is_error
+
+    job = call(srv, "write_job_file", {"part_files": [out["downloads"]["mdf_json"]], "out_path": f"{ws}/eisen_out/job.csv"})
+    assert list(job.meta[download_view.FILES_META]) == [f"{URL}/files/{ws}/eisen_out/job.csv"]
 
 
 def test_uploads_are_checked_by_content(hosting, srv, tmp_path):

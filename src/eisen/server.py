@@ -25,9 +25,10 @@ import numpy as np
 from PIL import Image as PILImage
 from PIL import ImageDraw, ImageFont
 
-from mcp.server.apps import Apps, ResourceCsp
+from mcp.server.apps import Apps
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
 
 from . import __version__
 from .dxf import PROFILES, dxf_filename, write_dxf
@@ -552,14 +553,45 @@ def read_export(path: str) -> str:
 
 # ---- servers ------------------------------------------------------------------------------------------
 
-def _bind(fn: Callable[..., Any], paths: sheet.Paths, turn=None) -> Callable[..., Any]:
+EMBED_MAX = 512_000   # bytes of written files that come along in one result, for the download view
+
+
+def _download_links(obj) -> list[str]:
+    """Every download link in a result, wherever it is (one part or several items), as the download view finds them."""
+    if isinstance(obj, list):
+        return [u for v in obj for u in _download_links(v)]
+    if not isinstance(obj, dict):
+        return []
+    links = list(obj["downloads"].values()) if isinstance(obj.get("downloads"), dict) else []
+    return links + [u for k, v in obj.items() if k != "downloads" for u in _download_links(v)]
+
+
+def _with_files(result: str) -> CallToolResult:
+    """A result of a tool that wrote files, with their text under _meta for the download view. MCP Apps keeps _meta
+    out of the model's context and hands the whole result to the view, so the buttons need nothing more from the
+    server, whose disk may be wiped by the time the user clicks. Up to EMBED_MAX in all; the view asks read_export
+    for the rest."""
+    files, room = {}, EMBED_MAX
+    for url in _download_links(json.loads(result)):
+        p = resolve_path(url)
+        size = p.stat().st_size
+        if size <= room:
+            files[url] = p.read_text(encoding="utf-8", errors="replace")
+            room -= size
+    return CallToolResult(content=[TextContent(type="text", text=result)],
+                          _meta={download_view.FILES_META: files} if files else None)
+
+
+def _bind(fn: Callable[..., Any], paths: sheet.Paths, turn=None, then=None) -> Callable[..., Any]:
     """fn as one server's tool. Its paths resolve that server's way; on a hosted server it waits for its turn (see
-    Hosting.turn) and then runs in a worker thread, as the SDK runs a plain function. Its expected failures reach the
-    model: the SDK shows the model only "Error executing tool" for any exception but ToolError, so a missing file, a
-    bad region or an unknown part_ref would leave it guessing. Those raise ValueError or OSError, passed on as ToolError."""
+    Hosting.turn) and then runs in a worker thread, as the SDK runs a plain function; `then` gets its result there.
+    Its expected failures reach the model: the SDK shows the model only "Error executing tool" for any exception but
+    ToolError, so a missing file, a bad region or an unknown part_ref would leave it guessing. Those raise ValueError
+    or OSError, passed on as ToolError."""
     def run(*a, **kw):
         with sheet.using_paths(paths):
-            return fn(*a, **kw)
+            result = fn(*a, **kw)
+            return then(result) if then else result
 
     @functools.wraps(fn)
     async def tool(*a, **kw):
@@ -590,16 +622,18 @@ def create_server(hosting: hosted.Hosting | None = None) -> MCPServer:
         instructions += hosted.INSTRUCTIONS.format(url=hosting.public_url, days=hosting.keep_days)
         apps = Apps()
         apps.add_html_resource(download_view.URI, download_view.HTML, name="Eisen downloads",
-                               description="Download buttons for the files an export wrote",
-                               csp=ResourceCsp(resource_domains=["https://unpkg.com"]), prefers_border=True)
+                               description="Download buttons for the files an export wrote", prefers_border=True)
         extensions.append(apps)
     srv = MCPServer(name="eisen", title="Eisen drawing reader", instructions=instructions, version=__version__,
                     extensions=extensions)
     for spec in _TOOLS:
         if spec.hosted_only and hosting is None:
             continue
-        srv.add_tool(_bind(spec.fn, hosting or sheet.LOCAL, hosting.turn if hosting else None), structured_output=False,
-                     meta=_ui(spec) if hosting is not None else None)
+        if hosting is None:
+            srv.add_tool(_bind(spec.fn, sheet.LOCAL), structured_output=False)
+        else:
+            srv.add_tool(_bind(spec.fn, hosting, hosting.turn, _with_files if spec.shows_downloads else None),
+                         structured_output=False, meta=_ui(spec))
     srv.prompt()(read_drawing)
     if hosting is not None:
         hosted.register(srv, hosting)
