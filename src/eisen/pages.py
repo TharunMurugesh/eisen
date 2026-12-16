@@ -1,7 +1,8 @@
 """The public server's web pages: the home page (what Eisen is and how to connect to it) and a workspace.
 
-Self-contained HTML: no external fonts, scripts or styles. The look borrows from a technical drawing: a faint grid,
-monospace labels like dimension text, one teal accent. Without JavaScript every connection guide is shown; with it,
+Self-contained HTML: no external fonts, scripts or styles. The fonts (Kerf and Kerf Mono, SIL Open Font License) and
+the icon come from Eisen itself, out of assets/. The look borrows from a technical drawing: a faint grid, monospace
+labels like dimension text, one teal accent. Without JavaScript every connection guide is shown; with it,
 the dropdown shows one at a time.
 
 Each page's Content-Security-Policy allows only its own stylesheet and script, by their SHA-256 hashes: no inline
@@ -24,20 +25,46 @@ from .sheet import DRAWING_EXTENSIONS
 REPO = "https://github.com/TharunMurugesh/eisen"
 OUT_FOLDER = "eisen_out"
 
-STYLE = """
+# Files the pages load from Eisen itself, served at /assets/<name> (hosted.py). Name -> media type; nothing else is served.
+ASSETS_DIR = Path(__file__).parent / "assets"
+ASSETS = {"kerf.woff2": "font/woff2", "kerf-italic.woff2": "font/woff2", "kerf-mono.woff2": "font/woff2",
+          "favicon.svg": "image/svg+xml"}
+ASSETS_VERSION = "1"  # bump when a file in assets/ changes: browsers keep each copy for a year
+
+
+def asset_url(name: str) -> str:
+    return f"/assets/{name}?v={ASSETS_VERSION}"
+
+
+# The mark: a ring around an E-like cut. currentColor, so it takes the accent in light and dark.
+LOGO = ("<svg viewBox='0 0 114 114' fill='currentColor' aria-hidden='true'>"
+        "<path fill-rule='evenodd' d='M16 0H98A16 16 0 0 1 114 16V98A16 16 0 0 1 98 114H16A16 16 0 0 1 0 98V16A16 16 0 0 1 16 0Z"
+        "M16 12A4 4 0 0 0 12 16V98A4 4 0 0 0 16 102H98A4 4 0 0 0 102 98V16A4 4 0 0 0 98 12Z'/>"
+        "<path d='M24 24H90L36 78H90V90H24Z'/></svg>")
+
+FONT_FACES = "".join(
+    f"@font-face{{font-family:{family};src:url('{asset_url(file)}') format('woff2');font-weight:{weights};"
+    f"font-style:{style};font-display:swap}}\n"
+    for family, file, weights, style in [
+        ("Kerf", "kerf.woff2", "100 900", "normal"),
+        ("Kerf", "kerf-italic.woff2", "100 900", "italic"),
+        ("'Kerf Mono'", "kerf-mono.woff2", "300 700", "normal"),
+    ])
+
+STYLE = FONT_FACES + """
 :root{--bg:#fbfbfa;--card:#fff;--ink:#16191d;--soft:#3d434a;--muted:#6a7179;--line:#e3e5e8;--accent:#0f766e;--accent-ink:#fff;
 --grid:rgba(15,118,110,.07);--code:#f1f3f2;--shadow:0 1px 2px rgba(16,24,40,.04),0 6px 20px rgba(16,24,40,.05);--danger:#b42318}
 @media (prefers-color-scheme:dark){:root{--bg:#0e1113;--card:#151a1d;--ink:#e8ecee;--soft:#c3cace;--muted:#8b949a;--line:#252c31;
 --accent:#2dd4bf;--accent-ink:#06201d;--grid:rgba(45,212,191,.06);--code:#1b2226;--shadow:none;--danger:#ff8a80}}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:5rem}
-body{font:16px/1.7 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;color:var(--ink);background:var(--bg)}
+body{font:16px/1.7 "Kerf",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;color:var(--ink);background:var(--bg)}
 a{color:var(--accent);text-underline-offset:3px}
 .wrap{max-width:60rem;margin:0 auto;padding:0 1.25rem}
 header{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 header .wrap>div{display:flex;align-items:center;gap:1.5rem;height:3.6rem}
-.brand{font:600 .95rem/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);text-decoration:none;margin-right:auto;display:flex;align-items:center;gap:.55rem}
-.brand:before{content:"";width:.9rem;height:.9rem;border:2px solid var(--accent);border-radius:3px;box-shadow:inset 0 0 0 2px var(--bg),inset 0 0 0 4px var(--accent)}
+.brand{font:600 .95rem/1 "Kerf Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);text-decoration:none;margin-right:auto;display:flex;align-items:center;gap:.55rem}
+.brand svg{width:1.15rem;height:1.15rem;color:var(--accent);flex:none}
 header nav{display:flex;gap:1.4rem;font-size:.9rem}header nav a{text-decoration:none;color:var(--soft)}header nav a:hover{color:var(--accent)}
 .gh{font-size:.85rem;text-decoration:none;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:.35rem .75rem}
 @media (max-width:44rem){header nav{display:none}}
@@ -46,7 +73,7 @@ h1{font-size:clamp(2.3rem,6vw,3.8rem);line-height:1.08;letter-spacing:-.035em;ma
 h1 .accent{color:var(--accent)}
 h2{font-size:clamp(1.55rem,3.2vw,2rem);line-height:1.2;letter-spacing:-.025em;margin:.5rem 0 1.1rem}
 h3{font-size:1.05rem;margin:0 0 .5rem}
-.eyebrow{font:500 .75rem/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);display:flex;align-items:center;gap:.6rem}
+.eyebrow{font:500 .75rem/1 "Kerf Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);display:flex;align-items:center;gap:.6rem}
 .eyebrow:after{content:"";flex:0 0 3rem;height:1px;background:currentColor;opacity:.5}
 .hero{padding:4rem 0 3.5rem;position:relative}
 .hero:before{content:"";position:absolute;top:0;bottom:0;left:calc(50% - 50vw);width:100vw;z-index:-1;background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);
@@ -56,7 +83,7 @@ p,li{color:var(--soft)}b,strong{color:var(--ink)}
 section{border-top:1px solid var(--line);padding:3rem 0 1rem}
 section>p,section>ul,section>ol{max-width:44rem}
 .actions{display:flex;gap:1.3rem;align-items:center;flex-wrap:wrap}.actions form{margin:0}
-.btn,button{font:500 .92rem/1 system-ui,-apple-system,"Segoe UI",sans-serif;padding:.8rem 1.15rem;border-radius:8px;border:1px solid var(--accent);
+.btn,button{font:500 .92rem/1 "Kerf",system-ui,-apple-system,"Segoe UI",sans-serif;padding:.8rem 1.15rem;border-radius:8px;border:1px solid var(--accent);
 background:var(--accent);color:var(--accent-ink);cursor:pointer;text-decoration:none;display:inline-block}
 .btn.plain,button.plain{background:var(--card);color:var(--ink);border-color:var(--line)}
 .link{font-weight:500;text-decoration:none}.link:hover{text-decoration:underline}
@@ -65,7 +92,7 @@ button.danger{background:transparent;color:var(--danger);border-color:var(--dang
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1.25rem 1.4rem;box-shadow:var(--shadow)}
 .card p{margin:.3rem 0}
-code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85em;background:var(--code);border-radius:6px;color:var(--ink)}
+code,pre{font-family:"Kerf Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85em;background:var(--code);border-radius:6px;color:var(--ink)}
 code{padding:.12rem .35rem;overflow-wrap:anywhere}
 pre{padding:.85rem 1rem;margin:.6rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .copyable{position:relative}.copyable pre{padding-right:4.8rem}
@@ -75,7 +102,7 @@ label{display:block;font-weight:600;color:var(--ink);margin-bottom:.45rem}
 .guide{margin-top:1rem}.guide ol{padding-left:1.25rem;margin:.4rem 0}.guide li{margin:.35rem 0}
 .rows{list-style:none;padding:0;margin:0;max-width:none;counter-reset:plan}
 .rows li{display:grid;grid-template-columns:2.5rem 12rem 1fr;gap:1.2rem;padding:1.05rem 0;border-bottom:1px solid var(--line);counter-increment:plan}
-.rows li:before{content:counter(plan,decimal-leading-zero);font:500 .85rem/1.9 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent)}
+.rows li:before{content:counter(plan,decimal-leading-zero);font:500 .85rem/1.9 "Kerf Mono",ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent)}
 .rows li:first-child{border-top:1px solid var(--line)}
 @media (max-width:40rem){.rows li{grid-template-columns:2rem 1fr;gap:.2rem .8rem}.rows li span{grid-column:2}}
 .drop{border:1.5px dashed var(--line);background:var(--card);border-radius:10px;padding:1.6rem;text-align:center;margin:1rem 0}
@@ -101,8 +128,10 @@ def page(title: str, body: str, script: str = "") -> HTMLResponse:
     js = _COPY_JS + script
     doc = (f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
            f"<meta name='robots' content='noindex'><title>{html.escape(title)}</title>"
+           f"<link rel='icon' href='{asset_url('favicon.svg')}' type='image/svg+xml'>"
+           f"<link rel='preload' href='{asset_url('kerf.woff2')}' as='font' type='font/woff2' crossorigin>"
            f"<style>{STYLE}</style></head><body>"
-           f"<header><div class='wrap'><div><a class='brand' href='/'>Eisen</a>"
+           f"<header><div class='wrap'><div><a class='brand' href='/'>{LOGO}Eisen</a>"
            f"<nav><a href='/#what'>What it is</a><a href='/#why'>Why</a><a href='/#setup'>Set up</a><a href='/#plans'>Plans</a></nav>"
            f"<a class='gh' href='{REPO}'>GitHub ↗</a></div></div></header>"
            f"<main class='wrap'>{body}</main>"
@@ -111,7 +140,7 @@ def page(title: str, body: str, script: str = "") -> HTMLResponse:
            f"<span><a href='{REPO}'>Source</a> · <a href='{REPO}#readme'>README</a> · <a href='{REPO}/tree/master/docs'>Design docs</a> · "
            f"<a href='{REPO}/issues'>Report a problem</a></span></div></footer>"
            f"<script>{js}</script></body></html>")
-    csp = (f"default-src 'none'; script-src {_sha256(js)}; style-src {_sha256(STYLE)}; img-src 'self'; connect-src 'self'; "
+    csp = (f"default-src 'none'; script-src {_sha256(js)}; style-src {_sha256(STYLE)}; img-src 'self'; font-src 'self'; connect-src 'self'; "
            "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
     return HTMLResponse(doc, headers={"Content-Security-Policy": csp, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
 

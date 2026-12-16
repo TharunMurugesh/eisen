@@ -196,6 +196,26 @@ def test_home_page_guides(srv):
     assert "action=\"/w\"" not in text            # documentation only: no upload form
 
 
+def test_pages_load_their_fonts_and_icon_from_eisen_only(srv):
+    with TestClient(srv.streamable_http_app(host="0.0.0.0")) as web:
+        home = web.get("/")
+        csp = home.headers["content-security-policy"]
+        assert "font-src 'self'" in csp
+        for name, media_type in pages.ASSETS.items():
+            assert pages.asset_url(name) in home.text       # every listed file is used by the page
+            got = web.get(pages.asset_url(name))
+            assert got.status_code == 200 and got.headers["content-type"].startswith(media_type)
+            assert "immutable" in got.headers["cache-control"]
+            assert got.content == (pages.ASSETS_DIR / name).read_bytes()
+            locked_down(got)
+
+
+@pytest.mark.parametrize("name", ["OFL.txt", "nope.woff2", "..%2Fpages.py", "%2E%2E%2F__init__.py"])
+def test_asset_route_serves_only_the_listed_files(srv, name):
+    with TestClient(srv.streamable_http_app(host="0.0.0.0")) as web:
+        assert web.get(f"/assets/{name}").status_code == 404
+
+
 def test_export_without_drawing_or_material(hosting, srv):
     """Read from a picture in the chat: no drawing on the server, no material or thickness. It still exports."""
     pr = lambda t: {"source": "printed", "text": t}

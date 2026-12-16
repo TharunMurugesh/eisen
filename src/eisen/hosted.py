@@ -297,6 +297,16 @@ def register(server, h: Hosting) -> None:
     async def home(request: Request) -> Response:
         return pages.home(_base(h, request), h.keep_days)
 
+    @route("/assets/{name}", methods=["GET"])
+    async def asset(request: Request) -> Response:
+        """The fonts and icon the pages load. Only the files pages.ASSETS names: the URL never becomes a path."""
+        name = request.path_params["name"]
+        if name not in pages.ASSETS:
+            return PlainTextResponse("Not found", status_code=404)
+        # Pages ask for ?v=ASSETS_VERSION, so a copy can be kept for a year: a changed file gets a new URL.
+        return FileResponse(pages.ASSETS_DIR / name, media_type=pages.ASSETS[name],
+                            headers={"Cache-Control": "public, max-age=31536000, immutable", "Content-Security-Policy": FILE_CSP})
+
     @route("/health", methods=["GET"])
     async def health(request: Request) -> Response:
         return JSONResponse({"ok": True})
