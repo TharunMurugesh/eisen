@@ -62,13 +62,17 @@ def test_open_and_read(drawings):
     assert len(images(res)) == 1
 
 
+def checked(part) -> str:
+    return json.loads(texts(call("check_part", {"part": part}))[0])["part_ref"]
+
+
 def test_check_overlay_export_and_job(drawings, mp_reading, tmp_path):
     res = call("check_part", {"part": mp_reading})
     report = json.loads(texts(res)[0])
     assert report["ok_to_export"]
-    res = call("overlay_part", {"part": mp_reading})
+    res = call("overlay_part", {"part_ref": report["part_ref"]})
     assert len(images(res)) == 1
-    res = call("export_dxf", {"part": mp_reading, "out_dir": str(tmp_path)})
+    res = call("export_dxf", {"part_ref": report["part_ref"], "out_dir": str(tmp_path)})
     out = json.loads(texts(res)[0])
     assert out["exported"] and out["dxf_verified"]
     for key in ("dxf", "mdf_json", "report"):
@@ -91,6 +95,8 @@ def test_checked_part_is_referenced_not_resent(mp_reading, tmp_path):
     assert json.loads(texts(call("check_part", {"part": changed}))[0])["part_ref"] != ref
     res = call("export_dxf", {"part_ref": "part:000000000000", "out_dir": str(tmp_path)})
     assert res.is_error and "check_part" in texts(res)[0]
+    for tool in ("overlay_part", "export_dxf"):              # the part's schema goes to the model once, with check_part
+        assert call(tool, {"part": mp_reading}).is_error
 
 
 def test_one_shape_exported_as_several_items(mp_reading, tmp_path):
@@ -123,7 +129,7 @@ def test_view_is_placed_from_the_outline_size(drawings, name):
 
 def test_job_leaves_out_what_was_not_exported(mp_reading, tmp_path):
     """A job must only name DXFs that exist and passed the checks; duplicates would be cut twice."""
-    out = json.loads(texts(call("export_dxf", {"part": mp_reading, "out_dir": str(tmp_path)}))[0])
+    out = json.loads(texts(call("export_dxf", {"part_ref": checked(mp_reading), "out_dir": str(tmp_path)}))[0])
     reading = tmp_path / "reading.mdf.json"  # a reading that was never exported
     reading.write_text(json.dumps(mp_reading))
     copy = tmp_path / "copy" / Path(out["mdf_json"]).name  # the same part exported a second time
@@ -142,7 +148,7 @@ def test_job_leaves_out_what_was_not_exported(mp_reading, tmp_path):
 
 def test_export_refuses_blocking_issues(mp_reading, tmp_path):
     mp_reading["cutouts"][0]["d"] = 6.8
-    out = json.loads(texts(call("export_dxf", {"part": mp_reading, "out_dir": str(tmp_path)}))[0])
+    out = json.loads(texts(call("export_dxf", {"part_ref": checked(mp_reading), "out_dir": str(tmp_path)}))[0])
     assert out["exported"] is False
     assert any(i["code"] == "PRINTED_MISMATCH" for i in out["blocking"])
     assert not list(tmp_path.glob("*.dxf"))

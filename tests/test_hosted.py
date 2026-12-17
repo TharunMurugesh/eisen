@@ -50,6 +50,11 @@ def text(res):
     return next(b.text for b in res.content if b.type == "text")
 
 
+def checked(srv, part) -> str:
+    """check_part's reference for the part, which overlay_part and export_dxf take."""
+    return json.loads(text(call(srv, "check_part", {"part": part})))["part_ref"]
+
+
 def locked_down(resp):
     """Every response: no type sniffing, no framing. A page: a CSP that allows its own script and stylesheet by
     hash and nothing else, so no inline attribute the CSP would block may be left in it."""
@@ -159,12 +164,12 @@ def test_tools_on_a_hosted_server(hosting, srv, drawings, mp_reading):
     assert res.is_error
 
     mp_reading["source"]["file"] = f"{ws}/plate.pdf"
-    out = json.loads(text(call(srv, "export_dxf", {"part": mp_reading})))
+    out = json.loads(text(call(srv, "export_dxf", {"part_ref": checked(srv, mp_reading)})))
     assert out["exported"] and out["dxf_verified"] and out["checked_against_drawing"] is True
     assert out["dxf"].startswith(f"{ws}/eisen_out/")
     assert out["downloads"]["dxf"] == f"{URL}/files/{out['dxf']}"
     assert (hosting.data / out["dxf"]).is_file()
-    res = call(srv, "export_dxf", {"part": mp_reading, "out_dir": "/tmp/elsewhere"})
+    res = call(srv, "export_dxf", {"part_ref": checked(srv, mp_reading), "out_dir": "/tmp/elsewhere"})
     assert res.is_error
 
     job = json.loads(text(call(srv, "write_job_file", {"part_files": [out["downloads"]["mdf_json"]], "out_path": f"{ws}/eisen_out/job.csv"})))
@@ -174,7 +179,7 @@ def test_tools_on_a_hosted_server(hosting, srv, drawings, mp_reading):
 
 def test_hosting_leaves_the_local_server_alone(srv, tmp_path, mp_reading):
     """A hosted server is built as one; building it changes nothing about the local server in the same process."""
-    res = call(server, "export_dxf", {"part": mp_reading, "out_dir": str(tmp_path / "out")})
+    res = call(server, "export_dxf", {"part_ref": checked(server, mp_reading), "out_dir": str(tmp_path / "out")})
     assert not res.is_error and download_view.FILES_META not in (res.meta or {}) and "downloads" not in json.loads(text(res))
     tools, instructions = listing(server)
     assert "new_workspace" not in tools and "read_export" not in tools
@@ -224,7 +229,7 @@ def test_export_without_drawing_or_material(hosting, srv):
             "outline": {"type": "rect", "width": 200, "height": 100, "evidence": {"width": pr("200"), "height": pr("100")}},
             "cutouts": [{"id": "H1", "type": "circle", "x": 20, "y": 20, "d": 10,
                          "evidence": {"x": pr("20"), "y": pr("20"), "d": pr("Ø10")}}]}
-    out = json.loads(text(call(srv, "export_dxf", {"part": part})))
+    out = json.loads(text(call(srv, "export_dxf", {"part_ref": checked(srv, part)})))
     assert out["exported"] and out["dxf_verified"], out
     assert any(m.startswith("MATERIAL_MISSING") for m in out["to_review"])
     assert out["checked_against_drawing"] is False and any(m.startswith("NOT_CHECKED_AGAINST_DRAWING") for m in out["to_review"])
@@ -249,7 +254,7 @@ def test_download_view(hosting, srv, mp_reading, drawings):
     ws = hosting.new_workspace()
     shutil.copy(drawings["mounting_plate"][0], hosting.data / ws / "plate.pdf")
     mp_reading["source"]["file"] = f"{ws}/plate.pdf"
-    res = call(srv, "export_dxf", {"part": mp_reading})
+    res = call(srv, "export_dxf", {"part_ref": checked(srv, mp_reading)})
     out = json.loads(text(res))
     files = res.meta[download_view.FILES_META]          # the files come with the result: no second trip to the server
     assert set(files) == set(out["downloads"].values())

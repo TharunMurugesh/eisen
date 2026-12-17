@@ -67,7 +67,7 @@ For each drawing:
    value or a wrong placement; unexplained lines inside the part may be a missed feature. It returns a part_ref.
 6. overlay_part(part_ref=...): look at the red reading over the drawing.
 7. export_dxf(part_ref=...): writes the DXF, the MDF JSON and a review report, then verifies the DXF. Tell the user what is left
-   to review: a person approves every part before it is cut. Send the whole part again only after changing it.
+   to review: a person approves every part before it is cut. After changing the part, run check_part again for a new part_ref.
 One drawn shape for several items of the parts list (one view, "ITEM 4 & 5"): read it once, then export_dxf with items, one
 part block per item with only what differs (id, material, thickness, quantity, mass). Several drawings or pages: repeat per part,
 then write_job_file with the exported .mdf.json files.
@@ -177,16 +177,12 @@ def _remember(part: Part, report) -> str:
     return ref
 
 
-def _resolve(part: Part | None, part_ref: str | None):
-    """The part to work on, and its check report if it is the one check_part saw (None otherwise)."""
-    if (part is None) == (part_ref is None):
-        raise ValueError("Give either part or part_ref (the reference check_part returned), not both")
-    if part_ref is not None:
-        if part_ref not in _CHECKED:
-            raise ValueError(f"Unknown part_ref '{part_ref}': run check_part on the part again (references last for this "
-                             f"server session, {_CHECKED_MAX} parts at most)")
-        return _CHECKED[part_ref]
-    return part, None
+def _checked(part_ref: str):
+    """The part check_part saw under this reference, and its check report."""
+    if part_ref not in _CHECKED:
+        raise ValueError(f"Unknown part_ref '{part_ref}': run check_part on the part again (references last for this "
+                         f"server session, {_CHECKED_MAX} parts at most)")
+    return _CHECKED[part_ref]
 
 
 def _drawing_changed(drawn: dict) -> bool:
@@ -375,18 +371,18 @@ def place_view(path: str, width: float, height: float, x0: float, y0: float, x1:
 def check_part(part: Part) -> str:
     """Check a reading: geometry (closed, inside, no overlaps, thin webs), every value's evidence against the printed text,
     mass against the printed mass, and the part against the drawn geometry (or ink, for images). Severity: block stops export,
-    review goes to the person approving, info is context. Returns part_ref: pass it to overlay_part and export_dxf instead
-    of sending the part again."""
+    review goes to the person approving, info is context. Returns part_ref, which overlay_part and export_dxf take.
+    After changing the part, check it again: a changed part gets a new part_ref."""
     report = run_checks(part)
     d = {"part_ref": _remember(part, report), **report.as_dict(group_over=3)}
     return json.dumps(d, indent=1, ensure_ascii=False)
 
 
 @_tool()
-def overlay_part(part: Part | None = None, part_ref: str | None = None, max_px: int = 1600) -> list:
+def overlay_part(part_ref: str, max_px: int = 1600) -> list:
     """Draw the reading (red) over the drawing at source.view, with feature ids, to confirm it visually. Green cross: part origin.
-    Give the part, or the part_ref check_part returned for it."""
-    part, _ = _resolve(part, part_ref)
+    part_ref: the reference check_part returned for the part."""
+    part, _ = _checked(part_ref)
     sheet = _source_sheet(part)
     if not part.source.view:
         raise ValueError("part.source.view is missing: give origin and scale so the part can be placed on the drawing")
@@ -479,21 +475,21 @@ def _export_one(part: Part, report, out_dir: str | None, profile: str) -> dict:
 
 
 @_tool(shows_downloads=True)
-def export_dxf(part: Part | None = None, part_ref: str | None = None, out_dir: str | None = None, profile: str = "default",
+def export_dxf(part_ref: str, out_dir: str | None = None, profile: str = "default",
                items: list[PartInfo] | None = None) -> str:
     """Write the nesting DXF (AutoCAD 2000 ASCII unless the profile says otherwise), the part as .mdf.json and a review report
-    (.report.md), and verify the DXF by reading it back. Refuses while any issue blocks. Give the part_ref check_part returned
-    (its check is reused) or the part (checked here). Profiles: default, r12, circles-as-polylines.
+    (.report.md), and verify the DXF by reading it back. Refuses while any issue blocks. part_ref: the reference check_part
+    returned for the part; its check is reused unless the drawing has changed since. Profiles: default, r12, circles-as-polylines.
     items: when one drawn shape is several items of the parts list (say the same plate in steel and in rubber), one part block
     per item, with only what differs (id, material, thickness, quantity, mass, and their evidence). Each is checked and
     exported as a part of its own."""
     if profile not in PROFILES:
         raise ValueError(f"Unknown profile '{profile}'. Choose one of: {', '.join(PROFILES)}")
-    part, report = _resolve(part, part_ref)
+    part, report = _checked(part_ref)
     note = "A person must approve this part before it is cut."
     if not items:
-        drawn = report.summary.get("drawing") if report is not None else None
-        if report is None or (drawn and _drawing_changed(drawn)):
+        drawn = report.summary.get("drawing")
+        if drawn and _drawing_changed(drawn):
             report = run_checks(part)
         return json.dumps({**_export_one(part, report, out_dir, profile), "note": note}, indent=1, ensure_ascii=False)
     variants = [_with_item(part, it) for it in items]
