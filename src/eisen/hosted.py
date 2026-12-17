@@ -240,13 +240,8 @@ def current() -> Hosting | None:
 
 
 def public_url_from_env() -> str:
-    """EISEN_PUBLIC_URL, or the address Render or Hugging Face gives the server."""
-    for name in ("EISEN_PUBLIC_URL", "RENDER_EXTERNAL_URL"):
-        if os.environ.get(name):
-            return os.environ[name]
-    if os.environ.get("SPACE_HOST"):
-        return f"https://{os.environ['SPACE_HOST'].split(',')[0]}"
-    return ""
+    """EISEN_PUBLIC_URL, if set."""
+    return os.environ.get("EISEN_PUBLIC_URL", "")
 
 
 INSTRUCTIONS = """
@@ -313,8 +308,8 @@ def register(server, h: Hosting) -> None:
 
     @route("/version", methods=["GET"])
     async def version(request: Request) -> Response:
-        """What is running: after a deploy, CI waits until the commit here is the one it pushed (scripts/smoke_test.py)."""
-        commit = os.environ.get("EISEN_COMMIT") or os.environ.get("RENDER_GIT_COMMIT") or None
+        """What is running: the version, and the commit when EISEN_COMMIT is set."""
+        commit = os.environ.get("EISEN_COMMIT") or None
         return JSONResponse({"version": __version__, "commit": commit}, headers={"Cache-Control": "no-store"})
 
     @route("/w", methods=["POST"])

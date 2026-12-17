@@ -315,37 +315,6 @@ eisen-mcp --http --host 0.0.0.0 --port 7860 --data /srv/eisen --public-url https
 There are no accounts: whoever has a workspace's link can open it, and anyone can use the server.
 Don't upload drawings to a server you don't run, unless the customer allows it.
 
-### Deploy on every push (free, on Render)
-
-[Render](https://render.com/docs/free) builds the [Dockerfile](Dockerfile) from the GitHub repository and
-redeploys on every push. Set it up once, in the Render dashboard:
-
-1. New → Web Service, connect GitHub and pick this repository.
-2. Language **Docker**, branch `master`, instance type **Free**.
-3. Under Advanced, set the health check path to `/health` and Auto-Deploy to **Off**. No environment
-   variables are needed.
-4. Copy the service's **Deploy Hook** (Settings → Deploy) into the GitHub repository as the Actions
-   secret `RENDER_DEPLOY_HOOK`. The [workflow](.github/workflows/test.yml) calls it after the tests pass
-   on `master`, so only tested code goes live. (Render's own "After CI Checks Pass" didn't trigger
-   here; the hook doesn't depend on Render seeing the checks.)
-5. In Claude, Settings → Connectors → Add custom connector, with `https://<service>.onrender.com/mcp`
-   (the address is shown on the service's page). A connector added on claude.ai also shows up in the
-   desktop app and the phone app.
-
-A push is live about 10 minutes later (tests, then Render's build). The workflow then waits until the
-server's `/version` reports the pushed commit and checks it with
-[`scripts/smoke_test.py`](scripts/smoke_test.py), which exports a small part through a real MCP client:
-a deploy that breaks the server turns the run red. Connected apps see new tools and instructions in
-their next conversation.
-
-The free instance has 512 MB of memory and 0.1 CPU, so large sheets take a while. It sleeps after
-15 minutes without traffic and the next request wakes it, which takes about a minute. **Its disk is
-wiped on every sleep, restart and deploy**, workspaces included: download what you export right away.
-
-Don't keep it awake with an uptime pinger. A Render workspace gets 750 free instance hours a month
-for all its free services together, and running out suspends every one of them until the month ends.
-To keep the server awake, and its files, use a paid instance with a persistent disk.
-
 ## Where drawings go
 
 | Setup | What leaves the machine |

@@ -1,9 +1,0 @@
-.venv
-.git
-.github
-**/__pycache__
-.pytest_cache
-eisen_out
-mcp_images
-tests
-docs

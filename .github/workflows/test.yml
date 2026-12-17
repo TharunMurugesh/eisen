@@ -1,6 +1,5 @@
-# Test every push and pull request; on master, once the tests pass, deploy to Render and check the deployed server
-# (see the README). Actions are pinned to commits: a tag can be moved, a commit can't.
-name: Test and deploy
+# Test every push and pull request. Actions are pinned to commits: a tag can be moved, a commit can't.
+name: Test
 
 on:
   push:
@@ -24,30 +23,3 @@ jobs:
       - run: uv sync --frozen
       - run: uv run pytest
 
-  deploy:
-    # Render's deploy hook, called once the tests pass on master. Set it once as the repository secret
-    # RENDER_DEPLOY_HOOK (Render: the service's Settings → Deploy Hook), and turn Render's own Auto-Deploy off.
-    # Then the job waits until the server reports this commit and checks it works: a deploy that breaks the
-    # server turns the run red instead of going unnoticed. Another address: the repository variable EISEN_URL.
-    needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
-      EISEN_URL: ${{ vars.EISEN_URL || 'https://eisen-mcp.onrender.com' }}
-    steps:
-      - name: Start the Render deploy
-        id: hook
-        run: |
-          if [ -z "$HOOK" ]; then echo "RENDER_DEPLOY_HOOK is not set: nothing deployed"; exit 0; fi
-          curl -fsS -X POST "$HOOK" -o /dev/null
-          echo "started=true" >> "$GITHUB_OUTPUT"
-          echo "Render deploy started"
-      - if: steps.hook.outputs.started == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - if: steps.hook.outputs.started == 'true'
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - name: Wait for this commit to be live, then check the server
-        if: steps.hook.outputs.started == 'true'
-        run: uv run --frozen python scripts/smoke_test.py "$EISEN_URL" --commit "$GITHUB_SHA" --wait 1200
